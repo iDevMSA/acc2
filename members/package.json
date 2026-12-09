@@ -9,7 +9,7 @@
   "scripts": {
     "sync": "cp ../web_sales/web/src/lib/team.ts src/shared/team.ts",
     "build": "tsc -p tsconfig.json",
-    "test": "vitest run",
+    "test": "vitest run --dir test",
     "migrate": "npm run build && node lib/scripts/migrate.js",
     "scan": "npm run build && node lib/scripts/security-scan.js",
     "test:emulator": "npm run build && cp ../firebase/database.rules.json test-emulator/database.rules.json && firebase emulators:exec --only auth,database,functions --project demo-acc --config firebase.emulator.json \"node test-emulator/flow.test.mjs\""
