@@ -76,6 +76,55 @@ FAIL C1 يكتب سجل نشاط باسم C2 — Expected request to fail, but i
 FAIL C1 يعدّل سجل نشاط موجود — Expected request to fail, but it succeeded.
 FAIL C1 يمرر مسحاً باسم غيره — Expected request to fail, but it succeeded.
 
+## م1. العضوية لا يكتبها إلا الخادم
+ok   محاسب يرفع دوره في سجل العضوية
+ok   محاسب يمنح نفسه صلاحية الإعدادات
+ok   غريب ينشئ لنفسه عضوية في منشأة O
+ok   المالك نفسه لا يكتب العضوية مباشرة (عبر الدالة فقط)
+FAIL العضو يقرأ عضويته فقط — Permission denied
+FAIL المالك يقرأ أعضاءه باستعلام، ولا يقرأ أعضاء غيره — Permission denied
+
+## م1. عزل المنشآت للأعضاء
+ok   محاسب O لا يقرأ حسابات B
+ok   محاسب B لا يقرأ حسابات O
+ok   محاسب B لا يكتب قيداً في O
+
+## م1. أمين المستودع لا يرى التكاليف والأرباح
+ok   لا يقرأ الحسابات
+ok   لا يقرأ القيود
+ok   لا يقرأ تحليلات الأرباح
+ok   لا يقرأ الفواتير والسندات
+ok   لا يقرأ نقطة البيع (الأسعار والمبيعات)
+ok   لا يقرأ سجل التعديلات
+FAIL يعمل في المخزون: يقرأ الأصناف ويسجّل حركة — Permission denied
+
+## م1. كل دور حسب صلاحياته
+FAIL المحاسب يقرأ ويكتب الدفتر — Permission denied
+FAIL المحاسب يرى نقطة البيع ولا يعدّل أسعارها — Permission denied
+ok   المحاسب لا يعدّل الإعدادات ولا معلومات الشركة
+ok   لا أحد من الأعضاء يقرأ محادثات المساعد أو شجرة المالك كاملة
+FAIL المدير المالي يكتب السندات والمخزون ولا يغيّر الاشتراك — PERMISSION_DENIED: Permission denied
+FAIL المدقق يقرأ كل شيء ولا يكتب شيئاً — Permission denied
+ok   العضو الموقوف لا يقرأ شيئاً
+FAIL سحب العضوية يسحب الوصول فوراً — Permission denied
+
+## م1. سجل التعديلات والاشتراك والعدادات للخادم فقط
+ok   لا أحد يكتب في سجل التعديلات (ولا المالك)
+FAIL المالك والمحاسب يقرآن السجل — Permission denied
+FAIL المستخدم لا يكتب billing ولا usage — Permission denied
+FAIL سجل لوحة الإدارة: الأدمن يضيف، وغيره لا — PERMISSION_DENIED: Permission denied
+
+## 8. تجاوز حدود الخطة المجانية (العدّ من الخادم)
+FAIL مجاني وصل 15 زبوناً: لا يضيف زبوناً بطلب مباشر — Expected request to fail, but it succeeded.
+ok   ولا عبر عضو في فريقه
+FAIL ولا بتمويه الزبون كحساب أصول بنوع client — Expected request to fail, but it succeeded.
+FAIL مجاني وصل 100 قيد: لا يضيف قيداً — Expected request to fail, but it succeeded.
+FAIL ولا يضيفه داخل كتابة users/O كاملة — Expected request to fail, but it succeeded.
+ok   يبقى قادراً على تعديل الموجود وإضافة حسابات دليل الحسابات
+ok   مستخدم جديد بلا billing ولا usage يضيف أول زبون وقيد
+ok   المشترك المدفوع بلا حد
+FAIL اشتراك منتهٍ (paidUntil في الماضي) يعود للحد — Expected request to fail, but it succeeded.
+
 ## العمل اليومي المسموح
 ok   المالك يقرأ ويكتب منشأته
 ok   المالك ينشئ موظفاً (السجل والربط في طلب واحد — الويب)

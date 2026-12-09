@@ -1,13 +1,15 @@
-// إدارة الفريق من حساب المالك: إنشاء حسابات الأعضاء، تعديل أدوارهم وصلاحياتهم، وإيقافهم.
+// إدارة الفريق من حساب المالك. كل كتابة تمر بدوال الخادم (members/ في المستودع):
+// إنشاء حساب الدخول، العضوية، مرآة الهاتف، سجل نقطة البيع، وسجل التعديلات. المتصفح لا يكتب العضوية أبداً.
 import { useEffect, useState } from 'react';
-import { createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, updateProfile } from 'firebase/auth';
-import { ref, remove, set, update } from 'firebase/database';
-import { auth, db, secondaryAuth } from '../config/firebase';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { httpsCallable } from 'firebase/functions';
+import { auth, functions } from '../config/firebase';
 import { watchValue } from './offlineStore';
-import { canWriteAny, parseMember, Perms, ROLES, TeamMember, TeamRole } from './team';
-import { Actor, logAudit } from './audit';
+import { parseMember, Perms, TeamMember, TeamRole } from './team';
+import { Actor } from './audit';
 import { playSound } from './sounds';
 
+/** أعضاء فريق المالك من memberships (استعلام ownerUid — القواعد لا تسمح بغيره) */
 export const useTeam = (ownerUid: string | null) => {
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [loading, setLoading] = useState(true);
@@ -15,11 +17,11 @@ export const useTeam = (ownerUid: string | null) => {
   useEffect(() => {
     if (!ownerUid) return;
     return watchValue(
-      `teams/${ownerUid}`,
+      'memberships',
       (v) => {
         setMembers(
           Object.entries((v as Record<string, any>) || {})
-            .filter(([k, m]) => !k.startsWith('_') && m && typeof m === 'object')
+            .filter(([, m]) => m && typeof m === 'object' && m.ownerUid === ownerUid && !m.removedAt)
             .map(([k, m]) => parseMember(k, m))
             .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
         );
@@ -30,6 +32,7 @@ export const useTeam = (ownerUid: string | null) => {
         setDenied(true);
         setLoading(false);
       },
+      { child: 'ownerUid', equals: ownerUid },
     );
   }, [ownerUid]);
   return { members, loading, denied };
@@ -45,102 +48,57 @@ export interface MemberDraft {
   cashRegisterId?: string | null;
 }
 
-const RULES_MSG = 'قواعد الفريق لم تُنشر بعد على Firebase. انشر ملف firebase/database.rules.json ثم أعد المحاولة';
+const DEPLOY_MSG = 'خدمة الفريق لم تُنشر بعد على الخادم (firebase deploy --only functions:members)';
 
-/** قبل إنشاء حساب في Firebase Auth: نتأكد أن القواعد الجديدة منشورة حتى لا يبقى حساب بلا سجل */
-const assertRulesDeployed = async (ownerUid: string) => {
+const call = async <T,>(name: string, data: Record<string, unknown>): Promise<T> => {
   try {
-    await set(ref(db, `teams/${ownerUid}/_check`), Date.now());
-    await remove(ref(db, `teams/${ownerUid}/_check`));
-  } catch {
-    throw new Error(RULES_MSG);
+    const res = await httpsCallable(functions, name)(data);
+    return res.data as T;
+  } catch (e: any) {
+    const code = String(e?.code || '');
+    if (code === 'functions/not-found' || code === 'functions/unavailable') throw new Error(DEPLOY_MSG);
+    throw new Error(e?.message || 'تعذّر الحفظ');
   }
 };
 
-const memberRecord = (d: MemberDraft, prev?: TeamMember) => ({
+const draftData = (d: MemberDraft) => ({
   name: d.name.trim(),
-  email: d.email.trim(),
   phone: d.phone?.trim() || null,
   role: d.role,
-  // كل الأقسام تُحفظ صراحة لأن قواعد Firebase تقرأ perms/audit و canWrite مباشرة
   perms: d.perms,
-  canWrite: canWriteAny(d.perms),
   branchId: d.branchId || null,
-  cashRegisterId: d.role === 'cashier' ? d.cashRegisterId || null : null,
-  active: prev ? prev.active : true,
-  createdAt: prev?.createdAt || new Date().toISOString(),
-  updatedAt: new Date().toISOString(),
+  cashRegisterId: d.cashRegisterId || null,
 });
 
-/** سجل الموظف كما يكتبه تطبيق الهاتف (لأدوار نقطة البيع فقط) */
-const posEmployee = (ownerUid: string, uid: string, d: MemberDraft) =>
-  ROLES[d.role].pos
-    ? {
-        uid,
-        name: d.name.trim(),
-        email: d.email.trim(),
-        role: d.role === 'branchManager' ? 'manager' : 'cashier',
-        branchId: d.branchId || null,
-        cashRegisterId: d.role === 'cashier' ? d.cashRegisterId || null : null,
-        ownerUid,
-        phone: d.phone?.trim() || null,
-      }
-    : null;
-
-const authError = (e: any) => {
-  const code = e?.code || '';
-  return new Error(
-    code === 'auth/email-already-in-use'
-      ? 'الإيميل مستخدم مسبقاً بحساب آخر'
-      : code === 'auth/weak-password'
-        ? 'كلمة المرور ضعيفة (6 أحرف على الأقل)'
-        : code === 'auth/invalid-email'
-          ? 'إيميل غير صحيح'
-          : e?.message || 'تعذّر إنشاء الحساب',
-  );
-};
-
-export const createMember = async (ownerUid: string, actor: Actor, d: MemberDraft, password: string) => {
-  await assertRulesDeployed(ownerUid);
-  const a = secondaryAuth();
-  let uid: string;
-  try {
-    const cred = await createUserWithEmailAndPassword(a, d.email.trim(), password);
-    await updateProfile(cred.user, { displayName: d.name.trim() });
-    uid = cred.user.uid;
-  } catch (e) {
-    throw authError(e);
-  } finally {
-    await signOut(a).catch(() => undefined);
-  }
-  const rec = memberRecord(d);
-  await update(ref(db), {
-    [`teams/${ownerUid}/${uid}`]: rec,
-    [`employeeOwnerMap/${uid}`]: ownerUid,
-    [`sales/${ownerUid}/employees/${uid}`]: posEmployee(ownerUid, uid, d),
-  });
+// actor يبقى في التوقيع للتوافق: المنفّذ يحدده الخادم من رمز الدخول، لا المتصفح
+export const createMember = async (_ownerUid: string, _actor: Actor, d: MemberDraft, password: string) => {
+  const { uid } = await call<{ uid: string }>('membersCreate', { ...draftData(d), email: d.email.trim(), password });
   playSound('success');
-  logAudit(ownerUid, actor, { [`team/${uid}`]: rec }, () => undefined);
   return uid;
 };
 
-/** تعديل عضو، أو منح صلاحيات لموظف نقطة بيع موجود (له حساب و employeeOwnerMap مسبقاً) */
-export const saveMember = async (ownerUid: string, actor: Actor, uid: string, d: MemberDraft, prev?: TeamMember) => {
-  if (!prev) await assertRulesDeployed(ownerUid);
-  const rec = memberRecord(d, prev);
-  await update(ref(db), {
-    [`teams/${ownerUid}/${uid}`]: rec,
-    [`sales/${ownerUid}/employees/${uid}`]: posEmployee(ownerUid, uid, d),
-  });
+/** تعديل عضو، أو منح صلاحيات لموظف نقطة بيع قديم (أنشأه الهاتف) فيصبح له سجل عضوية */
+export const saveMember = async (_ownerUid: string, _actor: Actor, uid: string, d: MemberDraft, _prev?: TeamMember) => {
+  await call('membersUpdate', { uid, ...draftData(d) });
   playSound('success');
-  logAudit(ownerUid, actor, { [`team/${uid}`]: rec }, () => prev);
 };
 
-/** الإيقاف يمنع الدخول لبيانات المالك (القواعد تشترط active) دون حذف الحساب أو سجله */
-export const setMemberActive = async (ownerUid: string, actor: Actor, m: TeamMember, active: boolean) => {
-  await update(ref(db, `teams/${ownerUid}/${m.uid}`), { active, updatedAt: new Date().toISOString() });
+/** الإيقاف يسحب الوصول فوراً ويلغي جلسات الدخول، والتفعيل يعيده */
+export const setMemberActive = async (_ownerUid: string, _actor: Actor, m: TeamMember, active: boolean) => {
+  await call('membersUpdate', { uid: m.uid, active });
   playSound('success');
-  logAudit(ownerUid, actor, { [`team/${m.uid}/active`]: active }, () => m.active);
+};
+
+/** تعديل حقول محددة (من شاشة نقطة البيع) */
+export const updateMemberFields = async (uid: string, data: Record<string, unknown>) => {
+  await call('membersUpdate', { uid, ...data });
+  playSound('success');
+};
+
+/** الحذف نهائي: العضوية تُغلق ويُعطَّل حساب الدخول */
+export const removeMember = async (uid: string) => {
+  await call('membersRemove', { uid });
+  playSound('success');
 };
 
 export const resetPassword = (email: string) => sendPasswordResetEmail(auth, email);

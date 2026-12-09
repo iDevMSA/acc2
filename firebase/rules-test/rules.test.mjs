@@ -13,8 +13,15 @@ const env = await initializeTestEnvironment({
 
 const seed = () => ({
   users: {
-    O: { companyInfo: { name: 'هايبر' }, accounts: { a1: { name: 'صندوق' } }, operations: { op1: { amount: 10 } }, subscription: { plan: 'free', lifetimeGranted: false } },
-    P: { companyInfo: { name: 'مدفوع' }, subscription: { plan: 'monthly', expiresAt: '2027-01-01T00:00:00.000', lifetimeGranted: false, kind: 'mobile' } },
+    O: {
+      companyInfo: { name: 'هايبر' },
+      accounts: { a1: { name: 'صندوق', category: 'asset' }, c1: { name: 'زبون', category: 'other' } },
+      operations: { op1: { amount: 10 } },
+      subscription: { plan: 'free', lifetimeGranted: false },
+      assistant: { chats: { x: { q: 'سري' } } },
+      erp: { items: { it1: { name: 'رز', cost: 3 } }, invoices: { inv1: { total: 5 } }, settings: { currency: 'SAR' }, insights: { profit: 99 }, vouchers: { v1: { amount: 1 } } },
+    },
+    P: { companyInfo: { name: 'مدفوع' }, accounts: {}, subscription: { plan: 'monthly', expiresAt: '2027-01-01T00:00:00.000', lifetimeGranted: false, kind: 'mobile' } },
     B: { companyInfo: { name: 'منشأة أخرى' }, accounts: { b1: { name: 'سري' } }, clientOps: { acc1: { o1: { amount: 5 } } } },
     VICTIM: { companyInfo: { name: 'ضحية' } },
   },
@@ -48,7 +55,30 @@ const seed = () => ({
     A: { ownerProfile: { name: 'المهاجم', role: 'owner', uid: 'A' } },
   },
   appUpdate: { minVersion: '1.0.0' },
+  // المرحلة 1: عضويات يكتبها الخادم
+  memberships: Object.fromEntries(
+    Object.entries({
+      FM: ['financialManager', true],
+      ACC: ['accountant', true],
+      STORE: ['storekeeper', true],
+      AUD: ['viewer', true],
+      OFFM: ['accountant', false],
+      BACC: ['accountant', true, 'B'],
+    }).map(([uid, [role, active, owner]]) => [uid, { ownerUid: owner || 'O', role, active, perms: PERMS[role], name: uid }]),
+  ),
+  billing: { P: { paidUntil: 9e15 }, O: { paidUntil: 1000 } },
+  usage: { O: { accounts: 15, operations: 100 }, P: { accounts: 400, operations: 9000 } },
+  audit: { O: { e1: { uid: 'O', at: 1, action: 'x', area: 'accounts', source: 'server' } } },
 });
+
+// نفس قوالب الأدوار في web_sales/web/src/lib/team.ts
+const L = (o) => ({ accounts: 'none', cash: 'none', trade: 'none', stock: 'none', pos: 'none', reports: 'none', taxes: 'none', payroll: 'none', budget: 'none', settings: 'none', audit: 'none', ...o });
+const PERMS = {
+  financialManager: L({ accounts: 'edit', cash: 'edit', trade: 'edit', stock: 'edit', pos: 'view', reports: 'view', taxes: 'edit', payroll: 'edit', budget: 'edit', settings: 'view', audit: 'view' }),
+  accountant: L({ accounts: 'edit', cash: 'edit', trade: 'edit', stock: 'view', pos: 'view', reports: 'view', taxes: 'edit', payroll: 'edit', budget: 'edit', audit: 'view' }),
+  storekeeper: L({ stock: 'edit' }),
+  viewer: L({ accounts: 'view', cash: 'view', trade: 'view', stock: 'view', pos: 'view', reports: 'view', taxes: 'view', payroll: 'view', budget: 'view', settings: 'view', audit: 'view' }),
+};
 
 const db = (uid) => (uid ? env.authenticatedContext(uid).database() : env.unauthenticatedContext().database());
 const results = [];
@@ -168,12 +198,136 @@ await t('C1 يعدّل سجل نشاط موجود', async () => {
 });
 await t('C1 يمرر مسحاً باسم غيره', () => no(set(ref(db('C1'), 'sales/O/scanRelay/R1/z'), { code: '1', byUid: 'C2' })));
 
+// ═════════════ المرحلة 1: العضوية من الخادم ═════════════
+section('م1. العضوية لا يكتبها إلا الخادم');
+await t('محاسب يرفع دوره في سجل العضوية', () => no(set(ref(db('ACC'), 'memberships/ACC/role'), 'financialManager')));
+await t('محاسب يمنح نفسه صلاحية الإعدادات', () => no(set(ref(db('ACC'), 'memberships/ACC/perms/settings'), 'edit')));
+await t('غريب ينشئ لنفسه عضوية في منشأة O', () => no(set(ref(db('X'), 'memberships/X'), { ownerUid: 'O', role: 'accountant', active: true, perms: PERMS.accountant })));
+await t('المالك نفسه لا يكتب العضوية مباشرة (عبر الدالة فقط)', () => no(set(ref(db('O'), 'memberships/NEW'), { ownerUid: 'O', role: 'viewer', active: true })));
+await t('العضو يقرأ عضويته فقط', async () => {
+  await ok(get(ref(db('ACC'), 'memberships/ACC')));
+  await no(get(ref(db('ACC'), 'memberships/STORE')));
+});
+await t('المالك يقرأ أعضاءه باستعلام، ولا يقرأ أعضاء غيره', async () => {
+  await ok(byField(db('O'), 'memberships', 'ownerUid', 'O'));
+  await no(byField(db('O'), 'memberships', 'ownerUid', 'B'));
+  await no(get(ref(db('O'), 'memberships')));
+  await no(get(ref(db('O'), 'memberships/BACC')));
+});
+
+section('م1. عزل المنشآت للأعضاء');
+await t('محاسب O لا يقرأ حسابات B', () => no(get(ref(db('ACC'), 'users/B/accounts'))));
+await t('محاسب B لا يقرأ حسابات O', () => no(get(ref(db('BACC'), 'users/O/accounts'))));
+await t('محاسب B لا يكتب قيداً في O', () => no(set(ref(db('BACC'), 'users/O/operations/z'), { amount: 1 })));
+
+section('م1. أمين المستودع لا يرى التكاليف والأرباح');
+await t('لا يقرأ الحسابات', () => no(get(ref(db('STORE'), 'users/O/accounts'))));
+await t('لا يقرأ القيود', () => no(get(ref(db('STORE'), 'users/O/operations'))));
+await t('لا يقرأ تحليلات الأرباح', () => no(get(ref(db('STORE'), 'users/O/erp/insights'))));
+await t('لا يقرأ الفواتير والسندات', async () => {
+  await no(get(ref(db('STORE'), 'users/O/erp/invoices')));
+  await no(get(ref(db('STORE'), 'users/O/erp/vouchers')));
+});
+await t('لا يقرأ نقطة البيع (الأسعار والمبيعات)', () => no(get(ref(db('STORE'), 'sales/O'))));
+await t('لا يقرأ سجل التعديلات', () => no(get(ref(db('STORE'), 'audit/O'))));
+await t('يعمل في المخزون: يقرأ الأصناف ويسجّل حركة', async () => {
+  await ok(get(ref(db('STORE'), 'users/O/erp/items')));
+  await ok(set(ref(db('STORE'), 'users/O/erp/stockMoves/m1'), { item: 'it1', qty: 5 }));
+  await ok(get(ref(db('STORE'), 'users/O/erp/settings')));
+});
+
+section('م1. كل دور حسب صلاحياته');
+await t('المحاسب يقرأ ويكتب الدفتر', async () => {
+  await env.withSecurityRulesDisabled((c) => set(ref(c.database(), 'usage/O/operations'), 10));
+  await ok(get(ref(db('ACC'), 'users/O/accounts')));
+  await ok(get(ref(db('ACC'), 'users/O/operations')));
+  await ok(set(ref(db('ACC'), 'users/O/operations/op2'), { amount: 5, accountId: 'a1' }));
+  await ok(set(ref(db('ACC'), 'users/O/erp/vouchers/v2'), { amount: 5 }));
+});
+await t('المحاسب يرى نقطة البيع ولا يعدّل أسعارها', async () => {
+  await ok(get(ref(db('ACC'), 'sales/O/invoices')));
+  await no(set(ref(db('ACC'), 'sales/O/products/p1/price'), 1));
+});
+await t('المحاسب لا يعدّل الإعدادات ولا معلومات الشركة', async () => {
+  await no(set(ref(db('ACC'), 'users/O/companyInfo/name'), 'x'));
+  await no(set(ref(db('ACC'), 'users/O/erp/settings/currency'), 'USD'));
+});
+await t('لا أحد من الأعضاء يقرأ محادثات المساعد أو شجرة المالك كاملة', async () => {
+  await no(get(ref(db('FM'), 'users/O/assistant')));
+  await no(get(ref(db('FM'), 'users/O')));
+});
+await t('المدير المالي يكتب السندات والمخزون ولا يغيّر الاشتراك', async () => {
+  await ok(set(ref(db('FM'), 'users/O/erp/vouchers/v3'), { amount: 9 }));
+  await ok(set(ref(db('FM'), 'users/O/erp/items/it2'), { name: 'سكر' }));
+  await no(set(ref(db('FM'), 'users/O/subscription/plan'), 'lifetime'));
+  await ok(get(ref(db('FM'), 'users/O/subscription')));
+});
+await t('المدقق يقرأ كل شيء ولا يكتب شيئاً', async () => {
+  for (const p of ['users/O/accounts', 'users/O/operations', 'users/O/erp/invoices', 'sales/O', 'audit/O']) await ok(get(ref(db('AUD'), p)));
+  await no(set(ref(db('AUD'), 'users/O/operations/z'), { amount: 1 }));
+  await no(set(ref(db('AUD'), 'users/O/erp/vouchers/z'), { amount: 1 }));
+  await no(set(ref(db('AUD'), 'sales/O/products/p1/price'), 1));
+});
+await t('العضو الموقوف لا يقرأ شيئاً', async () => {
+  await no(get(ref(db('OFFM'), 'users/O/accounts')));
+  await no(get(ref(db('OFFM'), 'sales/O')));
+});
+await t('سحب العضوية يسحب الوصول فوراً', async () => {
+  await ok(get(ref(db('ACC'), 'users/O/accounts')));
+  await env.withSecurityRulesDisabled((c) => set(ref(c.database(), 'memberships/ACC/active'), false));
+  await no(get(ref(db('ACC'), 'users/O/accounts')));
+});
+
+section('م1. سجل التعديلات والاشتراك والعدادات للخادم فقط');
+await t('لا أحد يكتب في سجل التعديلات (ولا المالك)', async () => {
+  await no(set(push(ref(db('O'), 'audit/O')), { uid: 'O', at: 1, action: 'x', area: 'x' }));
+  await no(set(push(ref(db('ACC'), 'audit/O')), { uid: 'ACC', at: 1, action: 'x', area: 'x' }));
+  await no(remove(ref(db('O'), 'audit/O/e1')));
+});
+await t('المالك والمحاسب يقرآن السجل', async () => {
+  await ok(get(ref(db('O'), 'audit/O')));
+  await ok(get(ref(db('ACC'), 'audit/O')));
+});
+await t('المستخدم لا يكتب billing ولا usage', async () => {
+  await no(set(ref(db('O'), 'billing/O/paidUntil'), 9e15));
+  await no(set(ref(db('O'), 'usage/O/accounts'), 0));
+  await ok(get(ref(db('O'), 'billing/O')));
+});
+await t('سجل لوحة الإدارة: الأدمن يضيف، وغيره لا', async () => {
+  await ok(set(push(ref(db(ADMIN), 'adminLogs')), { action: 'subscription_updated', at: 1 }));
+  await no(set(push(ref(db('O'), 'adminLogs')), { action: 'x' }));
+  await no(get(ref(db('O'), 'adminLogs')));
+});
+
+section('8. تجاوز حدود الخطة المجانية (العدّ من الخادم)');
+await t('مجاني وصل 15 زبوناً: لا يضيف زبوناً بطلب مباشر', () => no(set(ref(db('O'), 'users/O/accounts/c99'), { name: 'زبون 16', category: 'other' })));
+await t('ولا عبر عضو في فريقه', () => no(set(ref(db('FM'), 'users/O/accounts/c99'), { name: 'زبون 16', category: 'other' })));
+await t('ولا بتمويه الزبون كحساب أصول بنوع client', () => no(set(ref(db('O'), 'users/O/accounts/c98'), { name: 'زبون', category: 'asset', entityType: 'client' })));
+await t('مجاني وصل 100 قيد: لا يضيف قيداً', () => no(set(ref(db('O'), 'users/O/operations/op99'), { amount: 1 })));
+await t('ولا يضيفه داخل كتابة users/O كاملة', () =>
+  no(update(ref(db('O'), 'users/O'), { 'operations/op98': { amount: 1 }, 'companyInfo/name': 'x' })));
+await t('يبقى قادراً على تعديل الموجود وإضافة حسابات دليل الحسابات', async () => {
+  await ok(set(ref(db('O'), 'users/O/accounts/c1/name'), 'زبون معدّل'));
+  await ok(set(ref(db('O'), 'users/O/operations/op1/amount'), 11));
+  await ok(set(ref(db('O'), 'users/O/accounts/ast9'), { name: 'بنك', category: 'asset' }));
+  await ok(remove(ref(db('O'), 'users/O/operations/op1')));
+});
+await t('مستخدم جديد بلا billing ولا usage يضيف أول زبون وقيد', async () => {
+  await ok(set(ref(db('NEWO'), 'users/NEWO/accounts/c1'), { name: 'زبون', category: 'other' }));
+  await ok(set(ref(db('NEWO'), 'users/NEWO/operations/o1'), { amount: 1 }));
+});
+await t('المشترك المدفوع بلا حد', async () => {
+  await ok(set(ref(db('P'), 'users/P/accounts/c1'), { name: 'زبون', category: 'other' }));
+  await ok(set(ref(db('P'), 'users/P/operations/o1'), { amount: 1 }));
+});
+await t('اشتراك منتهٍ (paidUntil في الماضي) يعود للحد', () => no(set(ref(db('O'), 'users/O/accounts/c97'), { name: 'زبون', category: 'other' })));
+
 // ───────────── العمل اليومي يجب أن يستمر ─────────────
 section('العمل اليومي المسموح');
 await t('المالك يقرأ ويكتب منشأته', async () => {
   await ok(get(ref(db('O'), 'users/O')));
   await ok(get(ref(db('O'), 'sales/O')));
-  await ok(set(ref(db('O'), 'users/O/accounts/a2'), { name: 'بنك' }));
+  await ok(set(ref(db('O'), 'users/O/accounts/a2'), { name: 'بنك', category: 'asset' }));
   await ok(set(ref(db('O'), 'sales/O/products/p1/price'), 6));
   await ok(set(ref(db('O'), 'sales/O/invoices/i2/amountPaid'), 71));
 });
@@ -256,7 +410,7 @@ await t('أي أحد يقرأ appUpdate ولا يكتبه إلا الأدمن', 
 
 const report = results.join('\n');
 console.log(report);
-writeFileSync(new URL(process.env.RULES_FILE ? './last-run-custom.txt' : './results-phase0-rules.txt', import.meta.url), report + '\n');
+writeFileSync(new URL(process.env.RULES_FILE ? './last-run-custom.txt' : './results-current-rules.txt', import.meta.url), report + '\n');
 const failed = results.filter((r) => r.startsWith('FAIL')).length;
 const passed = results.filter((r) => r.startsWith('ok')).length;
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { ref, remove, update } from 'firebase/database';
 import { db } from '../config/firebase';
 import { watchValue } from '../lib/offlineStore';
-import { assertCanWrite } from '../lib/team';
+import { assertCanWrite, canReadErp, ERP_NODES, readsLedger } from '../lib/team';
 import { logAudit, valueAt } from '../lib/audit';
 import { playSound, soundOfWrite } from '../lib/sounds';
 import { useApp } from './AppContext';
@@ -256,20 +256,35 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [taxRaw, setTaxRaw] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // المالك يستمع للشجرة كما هي. عضو الفريق يستمع فقط لما تسمح به صلاحياته
+  // (القواعد ترفض الباقي)، وما لا يراه يبقى فارغاً.
+  const memberKey = member ? JSON.stringify(member.perms) : '';
   useEffect(() => {
     if (!uid) return;
+    const ledger = readsLedger(member);
+    const none = (set: (v: any) => void) => {
+      set(null);
+      return () => undefined;
+    };
     const subs = [
-      watchValue(`users/${uid}/accounts`, setAccountsRaw),
-      watchValue(`users/${uid}/operations`, setOpsRaw),
+      ledger ? watchValue(`users/${uid}/accounts`, setAccountsRaw) : none(setAccountsRaw),
+      ledger ? watchValue(`users/${uid}/operations`, setOpsRaw) : none(setOpsRaw),
       watchValue(`users/${uid}/companyInfo`, setCompanyRaw),
-      watchValue(`users/${uid}/cashboxes`, setPhoneBoxesRaw),
-      watchValue(`users/${uid}/erp`, setErpRaw),
-      watchValue(`users/${uid}/accountGroups`, setGroupsRaw),
+      ledger ? watchValue(`users/${uid}/cashboxes`, setPhoneBoxesRaw) : none(setPhoneBoxesRaw),
+      ledger ? watchValue(`users/${uid}/accountGroups`, setGroupsRaw) : none(setGroupsRaw),
       watchValue(`sales/${uid}/settings/currency`, (v) => setSalesCurrency(typeof v === 'string' ? v : null)),
       watchValue(`sales/${uid}/taxSettings`, setTaxRaw),
     ];
+    if (!member) subs.push(watchValue(`users/${uid}/erp`, setErpRaw));
+    else {
+      setErpRaw({});
+      ERP_NODES.filter((n) => canReadErp(member, n)).forEach((n) =>
+        subs.push(watchValue(`users/${uid}/erp/${n}`, (v) => setErpRaw((r: any) => ({ ...(r || {}), [n]: v ?? undefined })), () => undefined)),
+      );
+    }
     return () => subs.forEach((u) => u());
-  }, [uid]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, memberKey]);
 
   const accounts = useMemo(
     () => objToList(accountsRaw, parseAccount).sort((a, b) => a.id.localeCompare(b.id)),

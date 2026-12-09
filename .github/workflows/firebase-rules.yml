@@ -2,9 +2,9 @@ name: Firebase rules security tests
 
 on:
   pull_request:
-    paths: ['firebase/**', '.github/workflows/firebase-rules.yml']
+    paths: ['firebase/**', 'members/**', 'web_sales/web/src/lib/team.ts', '.github/workflows/firebase-rules.yml']
   push:
-    paths: ['firebase/**']
+    paths: ['firebase/**', 'members/**']
 
 jobs:
   rules:
@@ -27,3 +27,23 @@ jobs:
         run: |
           npm ci
           npm test
+
+  members:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: members
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - name: Unit tests (membership, billing, usage, audit)
+        run: npm test
+      - name: Full flow on emulators (Auth + Database + Functions)
+        run: npm run test:emulator

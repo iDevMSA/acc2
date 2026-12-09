@@ -1,0 +1,35 @@
+{
+  "database": [
+    {
+      "instance": "demo-acc",
+      "rules": "test-emulator/database.rules.json"
+    }
+  ],
+  "functions": [
+    {
+      "source": ".",
+      "codebase": "members",
+      "ignore": [
+        "node_modules",
+        "test",
+        "test-emulator",
+        "*.log"
+      ]
+    }
+  ],
+  "emulators": {
+    "database": {
+      "port": 9000
+    },
+    "auth": {
+      "port": 9099
+    },
+    "functions": {
+      "port": 5001
+    },
+    "ui": {
+      "enabled": false
+    },
+    "singleProjectMode": true
+  }
+}

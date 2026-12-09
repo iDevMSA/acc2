@@ -6,6 +6,12 @@
 // - الموظف لا يملك إلا ما تحتاجه شاشة البيع، وحذف سجله يسحب الوصول فوراً.
 // - الاشتراك لا يرفعه إلا الأدمن.
 // - الفاتورة لا يعدّلها الكاشير بعد إنشائها، والجلسة لا تتغير بعد إغلاقها.
+//
+// المرحلة 1:
+// - memberships/{uid} تكتبه دوال الخادم وحدها (members/). العضو النشط يحصل على كل قسم حسب مستواه
+//   (نفس الأقسام في web_sales/web/src/lib/team.ts): عرض = قراءة، تعديل = كتابة.
+// - حدود الخطة المجانية: إنشاء زبون/مورد أو قيد جديد يُرفض بعد الحد ما لم يكن billing مدفوعاً.
+// - audit و billing و usage يكتبها الخادم فقط.
 import { writeFileSync } from 'fs';
 
 const ADMIN = "'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1'";
@@ -31,6 +37,37 @@ const inReg = (o, r) =>
     `${emp(o)}.child('cashRegisterId').val() === ${r}`,
   );
 const isOwner = (o) => `auth != null && auth.uid === ${o}`;
+
+/* ───────── المرحلة 1: العضوية ───────── */
+const MEM = "root.child('memberships').child(auth.uid)";
+/** عضو نشط في المنشأة o حسب سجل العضوية */
+const isMem = (o) => and('auth != null', `auth.uid !== ${o}`, `${MEM}.child('ownerUid').val() === ${o}`, `${MEM}.child('active').val() === true`);
+const lvl = (area) => `${MEM}.child('perms').child('${area}').val()`;
+const viewAny = (o, ...areas) => and(isMem(o), or(...areas.flatMap((a) => [`${lvl(a)} === 'view'`, `${lvl(a)} === 'edit'`])));
+const editAny = (o, ...areas) => and(isMem(o), or(...areas.map((a) => `${lvl(a)} === 'edit'`)));
+/** دفتر الأستاذ (الحسابات والقيود): يقرؤه كل قسم مالي. أمين المستودع والكاشير لا يقرؤونه (LEDGER_AREAS في team.ts) */
+const LEDGER = ['accounts', 'cash', 'trade', 'reports', 'taxes', 'payroll', 'budget'];
+/** من يكتب قيوداً: كل قسم تُنتج عملياته قيداً (سند، فاتورة، راتب، حركة مخزون، ترحيل جلسة) */
+const LEDGER_WRITE = ['accounts', 'cash', 'trade', 'payroll', 'budget', 'taxes', 'stock', 'pos'];
+const area = (o, readAreas, writeAreas, extra = {}) => ({
+  '.read': viewAny(o, ...readAreas),
+  ...(writeAreas.length ? { '.write': editAny(o, ...writeAreas) } : {}),
+  ...extra,
+});
+
+/** حد الخطة المجانية عند إنشاء عنصر جديد (تحديث الموجود مسموح دائماً) */
+const paid = (o) =>
+  and(`root.child('billing').child(${o}).child('paidUntil').isNumber()`, `root.child('billing').child(${o}).child('paidUntil').val() > now`);
+const underLimit = (o, counter, max) =>
+  or(`!root.child('usage').child(${o}).child('${counter}').isNumber()`, `root.child('usage').child(${o}).child('${counter}').val() < ${max}`);
+const CHART = ['asset', 'liability', 'equity', 'revenue', 'expense'];
+const chartAccount = and(
+  or(...CHART.map((c) => `newData.child('category').val() === '${c}'`)),
+  "newData.child('entityType').val() !== 'client'",
+  "newData.child('entityType').val() !== 'merchant'",
+);
+const accountLimit = (o) => or('data.exists()', '!newData.exists()', isAdmin, paid(o), chartAccount, underLimit(o, 'accounts', 15));
+const operationLimit = (o) => or('data.exists()', '!newData.exists()', isAdmin, paid(o), underLimit(o, 'operations', 100));
 
 /** اشتراك: لا يرفعه إلا الأدمن. المستخدم يكتب الخطة المجانية فقط، أو يعيد كتابة نفس القيم (استعادة نسخة) */
 const SUB_FIELDS = ['plan', 'expiresAt', 'lifetimeGranted', 'kind'];
@@ -63,9 +100,45 @@ const rules = {
         '.read': `auth != null && (auth.uid === ${O} || ${isAdmin})`,
         '.write': `auth != null && (auth.uid === ${O} || ${isAdmin})`,
         // الكاشير يطبع اسم الشركة وهاتفها على الإيصال
-        companyInfo: { '.read': isMember(O) },
-        subscription: subscriptionRule,
-        webSubscription: subscriptionRule,
+        companyInfo: { '.read': or(isMember(O), isMem(O)), '.write': editAny(O, 'settings') },
+        subscription: { ...subscriptionRule, '.read': isMem(O) },
+        webSubscription: { ...subscriptionRule, '.read': isMem(O) },
+        accounts: area(O, LEDGER, [], { $id: { '.write': editAny(O, 'accounts', 'cash', 'trade', 'payroll', 'budget'), '.validate': accountLimit(O) } }),
+        operations: area(O, LEDGER, [], { $id: { '.write': editAny(O, ...LEDGER_WRITE), '.validate': operationLimit(O) } }),
+        accountGroups: area(O, LEDGER, ['accounts']),
+        cashboxes: area(O, LEDGER, ['cash']),
+        invoices: area(O, ['trade'], ['trade']),
+        einvoice: area(O, ['taxes'], ['taxes']),
+        alerts: {
+          '.read': isMem(O),
+          settings: { '.write': editAny(O, 'settings') },
+          // كل عضو يدير إشعاراته وما أخفاه بنفسه
+          dismissed: { '.write': isMem(O) },
+          push: { '.write': isMem(O) },
+        },
+        erp: {
+          accountMeta: area(O, LEDGER, ['accounts']),
+          closings: area(O, LEDGER, ['accounts']),
+          insights: area(O, ['reports'], []),
+          settings: { '.read': isMem(O), '.write': editAny(O, 'settings') },
+          rates: { '.read': isMem(O), '.write': editAny(O, 'settings') },
+          profile: { '.read': isMem(O), '.write': editAny(O, 'settings') },
+          invoices: area(O, ['trade'], ['trade']),
+          quotes: area(O, ['trade'], ['trade']),
+          notes: area(O, ['trade'], ['trade']),
+          vouchers: area(O, ['cash'], ['cash']),
+          cheques: area(O, ['cash'], ['cash']),
+          cashboxes: area(O, ['cash'], ['cash']),
+          stockMoves: area(O, ['stock'], ['stock', 'trade', 'pos']),
+          items: area(O, ['stock', 'trade', 'pos'], ['stock']),
+          warehouses: area(O, ['stock', 'trade', 'pos'], ['stock']),
+          payrolls: area(O, ['payroll'], ['payroll']),
+          budgets: area(O, ['budget'], ['budget']),
+          budgetTransfers: area(O, ['budget'], ['budget']),
+          commitments: area(O, ['budget'], ['budget']),
+          approvalLevels: area(O, ['budget'], []),
+          posPostings: area(O, ['pos', 'accounts'], ['pos', 'accounts']),
+        },
         clientOps: {
           $accountId: {
             '.read': `auth != null && (auth.uid === ${O} || ${isAdmin} || (root.child('clientAccountMap').child(auth.uid).child('ownerUid').val() === ${O} && root.child('clientAccountMap').child(auth.uid).child('accountId').val() === $accountId))`,
@@ -103,23 +176,27 @@ const rules = {
     },
     sales: {
       [O]: {
-        '.read': `auth != null && (auth.uid === ${O} || ${isAdmin})`,
+        // عضو بصلاحية عرض نقطة البيع (محاسب، مدير فرع، مدقق) يقرأ كل بياناتها
+        '.read': or(`auth != null && (auth.uid === ${O} || ${isAdmin})`, viewAny(O, 'pos')),
         '.write': isOwner(O),
-        // قراءة للموظف: ما تحتاجه شاشة البيع فقط
-        branches: { '.read': isMember(O) },
-        warehouses: { '.read': isMember(O) },
-        productCategories: { '.read': isMember(O) },
-        settings: { '.read': isMember(O) },
-        taxSettings: { '.read': isMember(O) },
-        warehouseLinks: { '.read': isMember(O) },
-        productMeta: { '.read': isMember(O) },
+        // قراءة لموظف الصندوق: ما تحتاجه شاشة البيع فقط. والإدارة لمن له تعديل نقطة البيع
+        branches: { '.read': isMember(O), '.write': editAny(O, 'pos') },
+        warehouses: { '.read': isMember(O), '.write': editAny(O, 'pos') },
+        productCategories: { '.read': isMember(O), '.write': editAny(O, 'pos') },
+        settings: { '.read': or(isMember(O), isMem(O)), '.write': editAny(O, 'settings') },
+        taxSettings: { '.read': or(isMember(O), isMem(O)), '.write': editAny(O, 'taxes') },
+        warehouseLinks: { '.read': isMember(O), '.write': editAny(O, 'pos') },
+        productMeta: { '.read': isMember(O), '.write': editAny(O, 'pos') },
+        stockTransfers: { '.write': editAny(O, 'pos') },
         barcodeCatalog: {
           '.read': isMember(O),
+          '.write': editAny(O, 'pos'),
           // ذاكرة الباركود: الموظف يضيف ولا يعدّل
           $code: { '.write': and(isMember(O), '!data.exists()', 'newData.exists()') },
         },
         products: {
           '.read': isMember(O),
+          '.write': editAny(O, 'pos'),
           $productId: {
             // البيع ينقص الكمية فقط
             quantity: {
@@ -133,6 +210,7 @@ const rules = {
         },
         cashRegisters: {
           '.read': isMember(O),
+          '.write': editAny(O, 'pos'),
           $regId: {
             sessionOpen: { '.write': and(isMember(O), inReg(O, '$regId'), 'newData.isBoolean()') },
           },
@@ -197,6 +275,27 @@ const rules = {
           $id: { '.write': and(isMember(O), '!data.exists()', "newData.child('byUid').val() === auth.uid") },
         },
       },
+    },
+    // العضوية: الخادم وحده يكتبها. العضو يقرأ سجله، والمالك يقرأ أعضاءه (استعلام ownerUid)
+    memberships: {
+      '.indexOn': ['ownerUid'],
+      '.read': "auth != null && query.orderByChild === 'ownerUid' && query.equalTo === auth.uid",
+      $uid: { '.read': "auth != null && (auth.uid === $uid || data.child('ownerUid').val() === auth.uid)" },
+    },
+    billing: { $uid: { '.read': or(`auth != null && (auth.uid === $uid || ${isAdmin})`, isMem('$uid')) } },
+    usage: { $uid: { '.read': or(`auth != null && (auth.uid === $uid || ${isAdmin})`, isMem('$uid')) } },
+    // سجل التعديلات يكتبه الخادم (members/auditUsers ...): المنفّذ من رمز الدخول نفسه
+    audit: {
+      $ownerUid: {
+        '.indexOn': ['at'],
+        '.read': or(`auth != null && (auth.uid === $ownerUid || ${isAdmin})`, viewAny('$ownerUid', 'audit')),
+      },
+    },
+    // سجل لوحة الإدارة (admin.html): إضافة فقط
+    adminLogs: {
+      '.read': `auth != null && ${isAdmin}`,
+      '.indexOn': ['at'],
+      $id: { '.write': and(`auth != null && ${isAdmin}`, '!data.exists()') },
     },
     appUpdate: {
       '.read': true,

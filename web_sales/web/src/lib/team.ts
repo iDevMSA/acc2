@@ -1,13 +1,23 @@
-// الفريق والصلاحيات: أدوار جاهزة (محاسب، مدير فرع، كاشير، مدقق) وصلاحيات مفصلة لكل قسم.
+// الفريق والصلاحيات: محرك واحد لكل الأنشطة. الصلاحية = قسم × مستوى (لا / عرض / تعديل)،
+// والدور قالب جاهز من الصلاحيات يعدّله المالك.
 //
-// teams/{ownerUid}/{memberUid} ← عضو الفريق (يكتبه المالك وحده — قواعد Firebase)
-// employeeOwnerMap/{memberUid} = ownerUid ← كما يكتبه التطبيق للموظفين
-// sales/{ownerUid}/employees/{uid} ← لأدوار نقطة البيع فقط (كاشير، مدير فرع) حتى يراهم تطبيق الهاتف
+// memberships/{memberUid} ← العضوية: المنشأة والدور والصلاحيات. تكتبه دوال الخادم وحدها (codebase: members)
+// employeeOwnerMap/{memberUid} = ownerUid ← مرآة يقرؤها تطبيق الهاتف، تكتبها الدالة
+// sales/{ownerUid}/employees/{uid} ← لأدوار نقطة البيع فقط حتى يراهم تطبيق الهاتف، تكتبه الدالة
 //
-// القواعد تمنح العضو النشط (غير الكاشير) قراءة بيانات المالك، وتمنح الكتابة لمن لديه صلاحية تعديل.
-// التفصيل لكل قسم يُطبَّق في الواجهة: القوائم والصفحات، وعند كل حفظ في LedgerContext و PosContext.
+// قواعد Firebase تقرأ memberships مباشرة وتمنح كل قسم حسب مستواه (firebase/rules-src/build.mjs).
+// هذا الملف منسوخ حرفياً إلى members/src/shared/team.ts (npm run sync هناك).
 
-export type TeamRole = 'accountant' | 'branchManager' | 'cashier' | 'viewer';
+export type TeamRole =
+  | 'financialManager'
+  | 'accountant'
+  | 'salesAccountant'
+  | 'purchasesAccountant'
+  | 'branchManager'
+  | 'storekeeper'
+  | 'cashier'
+  | 'receptionist'
+  | 'viewer';
 export type Area = 'accounts' | 'cash' | 'trade' | 'stock' | 'pos' | 'reports' | 'taxes' | 'payroll' | 'budget' | 'settings' | 'audit';
 export type Level = 'none' | 'view' | 'edit';
 export type Perms = Record<Area, Level>;
@@ -59,11 +69,29 @@ const P = (o: Partial<Perms>): Perms => ({
 });
 
 export const ROLES: Record<TeamRole, { label: string; description: string; perms: Perms; pos: boolean }> = {
+  financialManager: {
+    label: 'مدير مالي',
+    description: 'يشرف على كل الأقسام المالية والمخزون ونقطة البيع، ويرى التقارير وسجل التعديلات',
+    pos: false,
+    perms: P({ accounts: 'edit', cash: 'edit', trade: 'edit', stock: 'edit', pos: 'view', reports: 'view', taxes: 'edit', payroll: 'edit', budget: 'edit', settings: 'view', audit: 'view' }),
+  },
   accountant: {
     label: 'محاسب',
     description: 'القيود والسندات والفواتير والضرائب والرواتب، ويرى التقارير وسجل التعديلات',
     pos: false,
     perms: P({ accounts: 'edit', cash: 'edit', trade: 'edit', stock: 'view', pos: 'view', reports: 'view', taxes: 'edit', payroll: 'edit', budget: 'edit', audit: 'view' }),
+  },
+  salesAccountant: {
+    label: 'محاسب مبيعات',
+    description: 'فواتير البيع والعروض وسندات القبض، ويرى فواتير نقطة البيع والتقارير',
+    pos: false,
+    perms: P({ accounts: 'view', cash: 'edit', trade: 'edit', stock: 'view', pos: 'view', reports: 'view' }),
+  },
+  purchasesAccountant: {
+    label: 'محاسب مشتريات',
+    description: 'فواتير الشراء وطلبات الشراء والموردين وسندات الصرف، ويرى المخزون والتقارير',
+    pos: false,
+    perms: P({ accounts: 'view', cash: 'edit', trade: 'edit', stock: 'view', reports: 'view', budget: 'edit' }),
   },
   branchManager: {
     label: 'مدير فرع',
@@ -71,11 +99,23 @@ export const ROLES: Record<TeamRole, { label: string; description: string; perms
     pos: true,
     perms: P({ accounts: 'view', cash: 'edit', trade: 'edit', stock: 'edit', pos: 'edit', reports: 'view' }),
   },
+  storekeeper: {
+    label: 'أمين مستودع',
+    description: 'الأصناف وحركات المخزون والجرد فقط، بلا حسابات ولا أرباح',
+    pos: false,
+    perms: P({ stock: 'edit' }),
+  },
   cashier: {
     label: 'كاشير',
     description: 'البيع من صندوقه في نقطة البيع فقط',
     pos: true,
     perms: P({ pos: 'edit' }),
+  },
+  receptionist: {
+    label: 'موظف استقبال',
+    description: 'يصدر فواتير البيع ويقبض من العملاء (مثل استقبال العيادة)',
+    pos: false,
+    perms: P({ accounts: 'view', cash: 'edit', trade: 'edit' }),
   },
   viewer: {
     label: 'مدقق (عرض فقط)',
@@ -85,6 +125,73 @@ export const ROLES: Record<TeamRole, { label: string; description: string; perms
   },
 };
 
+/** ترتيب الأدوار في شاشة الفريق */
+export const ROLE_ORDER: TeamRole[] = [
+  'financialManager',
+  'accountant',
+  'salesAccountant',
+  'purchasesAccountant',
+  'branchManager',
+  'storekeeper',
+  'cashier',
+  'receptionist',
+  'viewer',
+];
+
+export const isTeamRole = (r: unknown): r is TeamRole => typeof r === 'string' && r in ROLES;
+
+const LEVELS: Level[] = ['none', 'view', 'edit'];
+
+/** صلاحيات صالحة فقط: كل قسم بمستوى معروف، والأقسام "عرض فقط" لا تُمنح تعديلاً */
+export const sanitizePerms = (role: TeamRole, perms: unknown): Perms => {
+  const src = (perms && typeof perms === 'object' ? perms : {}) as Record<string, unknown>;
+  const out = { ...ROLES[role].perms };
+  AREAS.forEach((a) => {
+    const v = src[a.id];
+    if (typeof v === 'string' && (LEVELS as string[]).includes(v)) out[a.id] = v as Level;
+    if (a.viewOnly && out[a.id] === 'edit') out[a.id] = 'view';
+  });
+  return out;
+};
+
+/** الأقسام التي تقرأ دفتر الأستاذ (الحسابات والقيود): كل الأقسام المالية. أمين المستودع والكاشير لا يقرؤونه */
+export const LEDGER_AREAS: Area[] = ['accounts', 'cash', 'trade', 'reports', 'taxes', 'payroll', 'budget'];
+export const readsLedger = (member: TeamMember | null) => !member || LEDGER_AREAS.some((a) => member.perms[a] !== 'none');
+
+/** فروع users/{owner}/erp والأقسام التي تقرؤها — نفس خريطة firebase/rules-src/build.mjs */
+const ERP_READ: Record<string, Area[] | 'ledger' | 'all'> = {
+  accountMeta: 'ledger',
+  closings: 'ledger',
+  insights: ['reports'],
+  settings: 'all',
+  rates: 'all',
+  profile: 'all',
+  invoices: ['trade'],
+  quotes: ['trade'],
+  notes: ['trade'],
+  vouchers: ['cash'],
+  cheques: ['cash'],
+  cashboxes: ['cash'],
+  stockMoves: ['stock'],
+  items: ['stock', 'trade', 'pos'],
+  warehouses: ['stock', 'trade', 'pos'],
+  payrolls: ['payroll'],
+  budgets: ['budget'],
+  budgetTransfers: ['budget'],
+  commitments: ['budget'],
+  approvalLevels: ['budget'],
+  posPostings: ['pos', 'accounts'],
+};
+export const ERP_NODES = Object.keys(ERP_READ);
+export const canReadErp = (member: TeamMember | null, node: string) => {
+  if (!member) return true;
+  const r = ERP_READ[node];
+  if (!r) return false;
+  if (r === 'all') return true;
+  if (r === 'ledger') return readsLedger(member);
+  return r.some((a) => member.perms[a] !== 'none');
+};
+
 export const LEVEL_LABELS: Record<Level, string> = { none: 'لا', view: 'عرض', edit: 'تعديل' };
 
 const LEVEL_RANK: Record<Level, number> = { none: 0, view: 1, edit: 2 };
@@ -92,8 +199,8 @@ const LEVEL_RANK: Record<Level, number> = { none: 0, view: 1, edit: 2 };
 export const canWriteAny = (perms: Perms) => Object.values(perms).some((l) => l === 'edit');
 
 export const parseMember = (uid: string, j: any): TeamMember => {
-  const role: TeamRole = j?.role in ROLES ? j.role : 'cashier';
-  const perms = P({ ...ROLES[role].perms, ...(j?.perms || {}) });
+  const role: TeamRole = isTeamRole(j?.role) ? j.role : 'cashier';
+  const perms = sanitizePerms(role, j?.perms);
   return {
     uid,
     name: j?.name || '',

@@ -25,7 +25,7 @@ interface AppContextType {
   ownerUid: string | null;
   isCashier: boolean;
   /**
-   * عضو الفريق (محاسب، مدير فرع، مدقق) المسجّل في teams/{owner}/{uid}: يرى واجهة المنصة حسب صلاحياته.
+   * عضو الفريق (محاسب، مدير فرع، مدقق ...) من memberships/{uid} الذي يكتبه الخادم: يرى واجهة المنصة حسب صلاحياته.
    * null للمالك، وللكاشير (ومدير الفرع القديم) الذي ليس له سجل في الفريق.
    */
   member: TeamMember | null;
@@ -46,10 +46,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authLoading, setAuthLoading] = useState(true);
   const [companyInfo, setCompanyInfo] = useState<any>(null);
   const [currency, setCurrency] = useState('SAR');
-  // undefined = لم يصل الرد بعد، null = ليس موظفاً (مالك)
-  const [employerUid, setEmployerUid] = useState<string | null | undefined>(undefined);
-  // undefined = لم يصل بعد، null = لا يوجد سجل في الفريق
-  const [memberRaw, setMemberRaw] = useState<any>(undefined);
+  // undefined = لم يصل الرد بعد، null = لا يوجد.
+  // memberships/{uid}: العضوية التي يكتبها الخادم (المرحلة 1). employeeOwnerMap: كاشير قديم من الهاتف.
+  const [membershipRaw, setMembershipRaw] = useState<any>(undefined);
+  const [mapRaw, setMapRaw] = useState<string | null | undefined>(undefined);
 
   useEffect(() => {
     let subs: Array<() => void> = [];
@@ -62,17 +62,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           email: currentUser.email || undefined,
           displayName: currentUser.displayName || undefined,
         });
-        setEmployerUid(undefined);
+        setMembershipRaw(undefined);
+        setMapRaw(undefined);
         subs.push(
-          watchValue(`employeeOwnerMap/${currentUser.uid}`, (v) => setEmployerUid(typeof v === 'string' && v ? v : null)),
+          watchValue(`memberships/${currentUser.uid}`, (v) => setMembershipRaw(v && typeof v === 'object' ? v : null), () => setMembershipRaw(null)),
+          watchValue(`employeeOwnerMap/${currentUser.uid}`, (v) => setMapRaw(typeof v === 'string' && v ? v : null), () => setMapRaw(null)),
         );
         // بدون اتصال وبدون نسخة محلية: لا ننتظر للأبد — نعامله كمالك حتى يصل الرد
-        const t = setTimeout(() => setEmployerUid((v) => (v === undefined ? null : v)), 6000);
+        const t = setTimeout(() => {
+          setMembershipRaw((v: any) => (v === undefined ? null : v));
+          setMapRaw((v) => (v === undefined ? null : v));
+        }, 6000);
         subs.push(() => clearTimeout(t));
-        // بيانات الشركة كما يكتبها التطبيق (CompanyInfo) وعملة نقاط البيع من إعدادات المبيعات
       } else {
         setUser(null);
-        setEmployerUid(null);
+        setMembershipRaw(null);
+        setMapRaw(null);
       }
       setAuthLoading(false);
     });
@@ -83,22 +88,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  // العضو المحذوف (removedAt) لا يرتبط بأي منشأة
+  const membership = membershipRaw && membershipRaw.ownerUid && !membershipRaw.removedAt ? membershipRaw : null;
+  const employerUid: string | null | undefined =
+    membershipRaw === undefined ? undefined : membership ? membership.ownerUid : mapRaw === undefined ? undefined : mapRaw;
+  const memberRaw = membership;
+
   const ownerUid = user ? employerUid || user.uid : null;
 
   useEffect(() => {
     if (!ownerUid || employerUid === undefined) return;
     return watchValue(`users/${ownerUid}/companyInfo`, (data) => data && setCompanyInfo(data), () => undefined);
   }, [ownerUid, employerUid]);
-
-  // سجل العضو في الفريق (قبل نشر قواعد الفريق يُرفض الطلب فيُعامل ككاشير كما كان)
-  useEffect(() => {
-    if (!user || !employerUid) {
-      setMemberRaw(null);
-      return;
-    }
-    setMemberRaw(undefined);
-    return watchValue(`teams/${employerUid}/${user.uid}`, (v) => setMemberRaw(v ?? null), () => setMemberRaw(null));
-  }, [user, employerUid]);
 
   const teamEntry = useMemo(() => (user && memberRaw ? parseMember(user.uid, memberRaw) : null), [user, memberRaw]);
   const suspended = !!teamEntry && !teamEntry.active;
@@ -160,7 +161,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await clearOfflineCache();
   };
 
-  const loading = authLoading || (!!user && (employerUid === undefined || (!!employerUid && memberRaw === undefined)));
+  const loading = authLoading || (!!user && employerUid === undefined);
 
   return (
     <AppContext.Provider

@@ -5,7 +5,7 @@ import Modal from '../components/ui/Modal';
 import DataTable, { Column } from '../components/ui/DataTable';
 import { useApp } from '../context/AppContext';
 import { usePos } from '../context/PosContext';
-import { AREAS, Level, LEVEL_LABELS, Perms, ROLES, TeamMember, TeamRole } from '../lib/team';
+import { AREAS, Level, LEVEL_LABELS, Perms, ROLE_ORDER, ROLES, TeamMember, TeamRole } from '../lib/team';
 import { createMember, MemberDraft, resetPassword, saveMember, setMemberActive, useTeam } from '../lib/teamApi';
 import { SUBSCRIBE_WHATSAPP } from '../lib/subscription';
 
@@ -19,11 +19,15 @@ interface Row {
   branchId?: string | null;
 }
 
-const ROLE_ORDER: TeamRole[] = ['accountant', 'branchManager', 'cashier', 'viewer'];
 const ROLE_TONE: Record<TeamRole, 'brand' | 'info' | 'warning' | 'neutral'> = {
+  financialManager: 'brand',
   accountant: 'brand',
+  salesAccountant: 'brand',
+  purchasesAccountant: 'brand',
   branchManager: 'info',
+  storekeeper: 'info',
   cashier: 'warning',
+  receptionist: 'warning',
   viewer: 'neutral',
 };
 

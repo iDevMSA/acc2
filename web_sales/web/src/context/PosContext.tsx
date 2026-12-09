@@ -1,9 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { increment, onChildAdded, push, ref, remove, update } from 'firebase/database';
-import { createUserWithEmailAndPassword, signOut, updateProfile } from 'firebase/auth';
-import { db, secondaryAuth } from '../config/firebase';
+import { db } from '../config/firebase';
 import { watchValue } from '../lib/offlineStore';
-import { assertCanWrite } from '../lib/team';
+import { assertCanWrite, ROLES } from '../lib/team';
+import { createMember, removeMember, updateMemberFields } from '../lib/teamApi';
 import { logAudit, valueAt } from '../lib/audit';
 import { playSound, soundOfWrite } from '../lib/sounds';
 import { ImportRow } from '../lib/importer';
@@ -260,62 +260,39 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   /* ───────── المالك: حسابات الكاشير ───────── */
 
+  // حسابات الموظفين تمر بدوال الخادم (lib/teamApi): العضوية وسجل نقطة البيع ومرآة الهاتف معاً،
+  // والحذف يلغي جلسات الدخول ويعطّل الحساب. لا يكتب المتصفح سجل الموظف مباشرة.
   const createCashier = useCallback<PosContextType['createCashier']>(
     async (c) => {
       if (isCashier) throw new Error('صلاحية المالك فقط');
-      const a = secondaryAuth();
-      let uid: string;
-      try {
-        const cred = await createUserWithEmailAndPassword(a, c.email.trim(), c.password);
-        await updateProfile(cred.user, { displayName: c.name.trim() });
-        uid = cred.user.uid;
-      } catch (e: any) {
-        const code = e?.code || '';
-        throw new Error(
-          code === 'auth/email-already-in-use'
-            ? 'الإيميل مستخدم مسبقاً'
-            : code === 'auth/weak-password'
-              ? 'كلمة المرور ضعيفة (6 أحرف على الأقل)'
-              : code === 'auth/invalid-email'
-                ? 'إيميل غير صحيح'
-                : e?.message || 'تعذّر إنشاء الحساب',
-        );
-      } finally {
-        await signOut(a).catch(() => undefined);
-      }
-      // نفس ما يكتبه تطبيق الهاتف: سجل الموظف + خريطة الموظف ← المالك (تعطيه صلاحية بيانات المبيعات)
-      await update(ref(db), {
-        [`sales/${ownerUid}/employees/${uid}`]: {
-          uid,
-          name: c.name.trim(),
-          email: c.email.trim(),
-          role: c.role,
-          branchId: c.branchId || null,
-          cashRegisterId: c.cashRegisterId || null,
-          ownerUid,
-          phone: c.phone?.trim() || null,
-        },
-        [`employeeOwnerMap/${uid}`]: ownerUid,
-      });
-      playSound('success');
-      return uid;
+      const role = c.role === 'manager' ? 'branchManager' : 'cashier';
+      return createMember(ownerUid, actor!, { name: c.name, email: c.email, phone: c.phone, role, perms: ROLES[role].perms, branchId: c.branchId, cashRegisterId: c.cashRegisterId }, c.password);
     },
-    [isCashier, ownerUid],
+    [isCashier, ownerUid, actor],
   );
 
   const updateEmployee = useCallback<PosContextType['updateEmployee']>(
-    (uid, data) => write(Object.fromEntries(Object.entries(data).map(([k, v]) => [`employees/${uid}/${k}`, v ?? null]))),
-    [write],
+    async (uid, data) => {
+      if (isCashier) throw new Error('صلاحية المالك فقط');
+      const prev = employees.find((e) => e.uid === uid);
+      const posRole = data.role ?? prev?.role;
+      const role = posRole === 'manager' ? 'branchManager' : 'cashier';
+      await updateMemberFields(uid, {
+        ...data,
+        role,
+        branchId: data.branchId === undefined ? prev?.branchId ?? null : data.branchId,
+        cashRegisterId: data.cashRegisterId === undefined ? prev?.cashRegisterId ?? null : data.cashRegisterId,
+      });
+    },
+    [isCashier, employees],
   );
 
-  /** يُحذف سجل الموظف وربطه معاً فيفقد الوصول فوراً (حساب الدخول نفسه يبقى في Firebase Auth حتى المرحلة 1) */
   const removeEmployee = useCallback<PosContextType['removeEmployee']>(
     async (uid) => {
       if (isCashier) throw new Error('ليس لديك صلاحية حذف الموظفين');
-      await update(ref(db), { [`sales/${ownerUid}/employees/${uid}`]: null, [`employeeOwnerMap/${uid}`]: null });
-      playSound('success');
+      await removeMember(uid);
     },
-    [isCashier, ownerUid],
+    [isCashier],
   );
 
   /* ───────── المنتجات ───────── */
