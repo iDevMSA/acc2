@@ -8,6 +8,8 @@ import { Field, Select } from '../components/ui/Form';
 import { CURRENCIES } from '../lib/ledger';
 import { ClosePeriodModal } from '../components/trade/AdminForms';
 import { formatNumber } from '../lib/format';
+import { useHiddenNav } from '../hooks/useHiddenNav';
+import { isHiddenLink } from '../lib/activities';
 
 // "الأقسام": نفس تنظيم البرنامج المكتبي (المبيعات، المشتريات، قبض وصرف، الشيكات، المحاسبة، المخازن، أخرى، أدوات، عامة)
 // كل قسم: فهارس (البيانات الأساسية) ← حركات (العمليات) ← تقارير. كل بلاطة تفتح النافذة المنفذة في المنصة.
@@ -240,7 +242,21 @@ const SECTIONS: Section[] = [
 
 const Hub: React.FC = () => {
   const [params, setParams] = useSearchParams();
-  const section = SECTIONS.find((s) => s.key === params.get('s')) || SECTIONS[0];
+  const hidden = useHiddenNav();
+  // الأقسام حسب نشاط المنشأة: تُحذف نوافذ الوحدات المطفأة، ويختفي قسم المخازن إن لم تُفعّل المخازن
+  const sections = useMemo(
+    () =>
+      hidden
+        ? SECTIONS.filter((s) => !(s.key === 'stock' && hidden.has('/warehouses'))).map((s) => ({
+            ...s,
+            indexes: s.indexes.filter((t) => !isHiddenLink(t.to, hidden)),
+            actions: s.actions.filter((t) => !isHiddenLink(t.to, hidden)),
+            reports: s.reports.filter((r) => !isHiddenLink(r.to, hidden)),
+          }))
+        : SECTIONS,
+    [hidden],
+  );
+  const section = sections.find((s) => s.key === params.get('s')) || sections[0];
   const [modal, setModal] = useState<'settings' | 'check' | 'close' | null>(null);
   const ledger = useLedger();
 
@@ -318,7 +334,7 @@ const Hub: React.FC = () => {
       <PageHeader title="الأقسام" description="كل نوافذ وأدوات النظام مرتبة كما في البرنامج المكتبي: فهارس ← حركات ← تقارير" />
 
       <div className="mb-5 flex gap-1 overflow-x-auto rounded-xl border border-line bg-surface p-1 shadow-card">
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <button
             key={s.key}
             onClick={() => setParams(s.key === 'sales' ? {} : { s: s.key })}

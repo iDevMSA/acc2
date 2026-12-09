@@ -3,18 +3,20 @@ import { NavLink } from "react-router-dom";
 import Icon from "../ui/Icon";
 import { cx } from "../ui/primitives";
 import { visibleGroups } from "./navigation";
+import { useHiddenNav } from "../../hooks/useHiddenNav";
 import { useApp } from "../../context/AppContext";
 
 // شريط التنقل السفلي على الهاتف — نفس عناصر القائمة الجانبية، بمتناول الإبهام.
 const BottomNav: React.FC = () => {
   const { member } = useApp();
+  const hidden = useHiddenNav();
   return (
     <nav
       aria-label="التنقل الرئيسي"
       className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
     >
       <ul className="flex">
-        {visibleGroups(member)
+        {visibleGroups(member, hidden)
           .flatMap((g) => g.items)
           .filter((i) => i.mobile)
           .map((item) => (

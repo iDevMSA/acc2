@@ -24,6 +24,8 @@ export interface BusinessProfile {
   activityTemplateId?: string;
   /** الوحدات الاختيارية المفعّلة لهذا النشاط (undefined = الكل ظاهر كما كان) */
   modules?: ModuleKey[];
+  /** إصدار قائمة الوحدات (2 = تشمل الفواتير والفريق والتحليلات والفوترة الإلكترونية) */
+  modulesVersion?: number;
   /** حسابات أضافها المستخدم إلى قالبه بعد الإنشاء */
   customAccounts?: CustomTemplateAccount[];
   /** شهر بداية السنة المالية 1..12 */
@@ -103,12 +105,17 @@ export const parseProfile = (j: any): BusinessProfile | null => {
     fiscalYearStartMonth: Number.isInteger(m) && m >= 1 && m <= 12 ? m : 1,
     calendar: j.calendar === 'both' ? 'both' : 'gregorian',
     activityTemplateId: j.activityTemplateId ? String(j.activityTemplateId) : '',
+    modulesVersion: 2,
     // قاعدة البيانات تحذف المصفوفة الفارغة: نشاط مختار بلا وحدات = كل الوحدات مطفأة. الحكومي والإعداد القديم يريان كل شيء
     modules:
       j.sector === 'government'
         ? undefined
         : Array.isArray(j.modules)
-          ? j.modules.filter((m: unknown) => MODULE_KEYS.includes(m as ModuleKey))
+          ? [
+              ...j.modules.filter((m: unknown) => MODULE_KEYS.includes(m as ModuleKey)),
+              // الإصدار الأول من الوحدات (9 ديسمبر) لم يعرف هذه الوحدات وكانت صفحاتها ظاهرة دائماً
+              ...(Number(j.modulesVersion) >= 2 ? [] : (['sales', 'einvoice', 'team', 'analytics'] as ModuleKey[])),
+            ]
           : j.activityTemplateId
             ? []
             : undefined,

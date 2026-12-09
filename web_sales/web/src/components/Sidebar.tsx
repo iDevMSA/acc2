@@ -4,8 +4,7 @@ import { useApp } from '../context/AppContext';
 import Icon from './ui/Icon';
 import { cx } from './ui/primitives';
 import { visibleGroups } from './layout/navigation';
-import { useLedger } from '../context/LedgerContext';
-import { hiddenPaths } from '../lib/activities';
+import { useHiddenNav } from '../hooks/useHiddenNav';
 import InstallButton from './pwa/InstallButton';
 
 interface SidebarProps {
@@ -39,9 +38,8 @@ export const BrandMark: React.FC<{ className?: string }> = ({ className }) => (
 
 const Sidebar: React.FC<SidebarProps> = ({ collapsed: collapsedPref, onToggle, mobileOpen, onMobileClose }) => {
   const { logout, companyInfo, user, member } = useApp();
-  const { profile } = useLedger();
   // وحدات النشاط: تُخفى صفحات الوحدات غير المفعّلة (الإعداد القديم بلا وحدات = كل شيء ظاهر)
-  const hidden = React.useMemo(() => (profile?.modules ? hiddenPaths(profile.modules) : undefined), [profile?.modules]);
+  const hidden = useHiddenNav();
   const companyName = companyInfo?.name || 'شركتك';
   // الدرج على الجوال يُعرض دائماً موسّعاً
   const collapsed = collapsedPref && !mobileOpen;
