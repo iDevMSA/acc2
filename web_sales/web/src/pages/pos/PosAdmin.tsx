@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { get, ref } from 'firebase/database';
 import { usePos } from '../../context/PosContext';
+import { useLedger } from '../../context/LedgerContext';
+import { db } from '../../config/firebase';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, StatCard, Tabs, cx } from '../../components/ui/primitives';
 import DataTable, { Column } from '../../components/ui/DataTable';
 import Icon, { IconName } from '../../components/ui/Icon';
@@ -8,7 +11,7 @@ import Modal, { ConfirmModal } from '../../components/ui/Modal';
 import { Field, FormError, Input, Select } from '../../components/ui/Form';
 import { BranchModal, CashierModal, ImportProductsModal, ProductModal, RegisterModal, WarehouseModal } from '../../components/pos/PosForms';
 import ProductImage from '../../components/pos/ProductImage';
-import { BUSINESS_LABELS, CashRegister, PosBranch, PosEmployee, PosProduct, PosSession, PosWarehouse, ROLE_LABELS } from '../../lib/pos';
+import { BUSINESS_LABELS, sessionSales, CashRegister, PosBranch, PosEmployee, PosProduct, PosSession, PosWarehouse, ROLE_LABELS } from '../../lib/pos';
 import { formatDate, formatNumber } from '../../lib/format';
 
 // لوحة تحكم المالك لنقطة البيع: الفرع ← المخازن ← الصناديق ← حسابات الكاشير، والمنتجات بصورها، والجلسات.
@@ -42,6 +45,32 @@ const PosAdmin: React.FC = () => {
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [q, setQ] = useState('');
   const [whFilter, setWhFilter] = useState('');
+  const { posPostings, postPosSession } = useLedger();
+  const [posting, setPosting] = useState<string | null>(null);
+
+  // ترحيل مبيعات جلسة مغلقة إلى القيود: نقدية/بنك مدين، مبيعات وضريبة دائن
+  const postSession = async (s: PosSession) => {
+    setPosting(s.id);
+    setActionErr(null);
+    try {
+      const snap = await get(ref(db, `sales/${pos.ownerUid}/invoices`));
+      const sales = sessionSales(s as any, Object.values(snap.val() || {}) as any[]);
+      await postPosSession({
+        sessionId: s.id,
+        label: `${regName(s.registerId)} · ${s.cashierName || ''} · ${formatDate(s.closedAt || s.openedAt, { dateStyle: 'short' })}`,
+        date: (s.closedAt || s.openedAt || '').slice(0, 23),
+        currency,
+        cash: sales.cash,
+        nonCash: sales.nonCash,
+        vat: sales.vat,
+      });
+    } catch (e: any) {
+      setActionErr(e?.message || 'تعذّر الترحيل');
+    } finally {
+      setPosting(null);
+    }
+  };
+  const unposted = sessions.filter((s) => s.closedAt && !posPostings[s.id] && ((s as any).running?.total || 0) > 0);
 
   const branchName = (id?: string | null) => branches.find((b) => b.id === id)?.name || '—';
   const whName = (id?: string | null) => warehouses.find((w) => w.id === id)?.name || '—';
@@ -199,6 +228,20 @@ const PosAdmin: React.FC = () => {
         return <span className={Math.abs(diff) < 0.005 ? 'text-success-700' : diff < 0 ? 'text-danger-700' : 'text-info-700'}>{formatNumber(diff)}</span>;
       },
     },
+    {
+      key: 'post',
+      header: 'القيود',
+      render: (s) => {
+        if (posPostings[s.id]) return <Badge tone="success">مُرحّلة</Badge>;
+        if (!s.closedAt) return <span className="text-ink-faint">بعد الإغلاق</span>;
+        if (!(((s as any).running?.total as number) > 0)) return <span className="text-ink-faint">—</span>;
+        return (
+          <Button size="sm" variant="secondary" disabled={posting === s.id} onClick={() => postSession(s)}>
+            {posting === s.id ? 'جارٍ...' : 'ترحيل'}
+          </Button>
+        );
+      },
+    },
   ];
 
   const addBtn: Partial<Record<Tab, React.ReactNode>> = {
@@ -319,6 +362,11 @@ const PosAdmin: React.FC = () => {
           {tab === 'registers' && <DataTable columns={regCols} rows={registers} rowKey={(r) => r.id} empty={{ title: 'لا توجد صناديق', icon: 'wallet' }} />}
           {tab === 'cashiers' && <DataTable columns={empCols} rows={employees} rowKey={(e) => e.uid} empty={{ title: 'لا يوجد كاشير', description: 'أنشئ حساباً واربطه بصندوق.', icon: 'users' }} />}
           {tab === 'products' && <DataTable columns={prodCols} rows={shownProducts} rowKey={(p) => p.id} maxHeight="calc(100dvh - 380px)" empty={{ title: 'لا توجد منتجات', icon: 'box' }} />}
+          {tab === 'sessions' && unposted.length > 0 && (
+            <p className="border-b border-line bg-warning-50 px-5 py-3 text-sm text-warning-700">
+              {unposted.length} جلسة مغلقة لم تُرحّل مبيعاتها إلى القيود بعد. اضغط "ترحيل" لتظهر في الصندوق والمبيعات وقائمة الدخل.
+            </p>
+          )}
           {tab === 'sessions' && <DataTable columns={sessionCols} rows={sessions} rowKey={(s) => s.id} empty={{ title: 'لا توجد جلسات بعد', icon: 'calendar' }} />}
         </Card>
       )}

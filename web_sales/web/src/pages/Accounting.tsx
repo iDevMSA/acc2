@@ -6,10 +6,10 @@ import { Button, Card, PageHeader, StatCard } from '../components/ui/primitives'
 import DataTable, { Column } from '../components/ui/DataTable';
 import Icon from '../components/ui/Icon';
 import { ConfirmModal } from '../components/ui/Modal';
-import { OperationFormModal } from '../components/ledger/LedgerForms';
+import { JournalEntryModal, OperationFormModal } from '../components/ledger/LedgerForms';
 import { ExportButtons, PeriodPicker, SignedAmount } from '../components/ledger/ReportToolbar';
 import { formatDate, formatNumber } from '../lib/format';
-import { Operation, Period, accountLabel, inPeriod, periodFromPreset, periodText, sortByDate, totalsOf } from '../lib/ledger';
+import { Operation, Period, accountLabel, inPeriod, periodFromPreset, periodText, profitAndLoss, sortByDate, totalsOf } from '../lib/ledger';
 
 // سجل القيود العام: كل قيود الهاتف والمنصة في مكان واحد (users/{uid}/operations)
 const Accounting: React.FC = () => {
@@ -39,6 +39,11 @@ const Accounting: React.FC = () => {
   }, [operations, period, dir, currency, q, accountsById]);
 
   const totals = totalsOf(rows);
+  // الإيرادات والمصروفات من حسابات الإيرادات والمصروفات فقط، لا من كل طرف دائن أو مدين
+  const pl = useMemo(
+    () => profitAndLoss(operations.filter((o) => inPeriod(o.date, period)), accountsById),
+    [operations, period, accountsById],
+  );
 
   const columns: Array<Column<Operation>> = [
     {
@@ -101,14 +106,14 @@ const Accounting: React.FC = () => {
       />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatCard label="مجموع التحصيل (+)" value={formatNumber(totals.collected)} unit={mainCurrency} icon="trendUp" tone="success" />
-        <StatCard label="مجموع المصروفات (−)" value={formatNumber(totals.spent)} unit={mainCurrency} icon="coins" tone="danger" />
+        <StatCard label="الإيرادات" value={formatNumber(pl.revenue)} unit={mainCurrency} icon="trendUp" tone="success" hint="حسابات الإيرادات" />
+        <StatCard label="المصروفات" value={formatNumber(pl.expense)} unit={mainCurrency} icon="coins" tone="danger" hint="حسابات المصروفات" />
         <StatCard
-          label={totals.net >= 0 ? 'صافي الإيراد' : 'صافي الخسارة'}
-          value={formatNumber(Math.abs(totals.net))}
+          label={pl.net >= 0 ? 'صافي الربح' : 'صافي الخسارة'}
+          value={formatNumber(Math.abs(pl.net))}
           unit={mainCurrency}
           icon="scale"
-          tone={totals.net >= 0 ? 'brand' : 'warning'}
+          tone={pl.net >= 0 ? 'brand' : 'warning'}
         />
         <StatCard label="عدد القيود" value={formatNumber(totals.count, 0)} icon="receipt" tone="info" hint={periodText(period)} />
       </div>
@@ -155,9 +160,9 @@ const Accounting: React.FC = () => {
                 title: 'قيود المحاسبة',
                 subtitle: periodText(period),
                 summary: [
-                  ['التحصيل', formatNumber(totals.collected)],
-                  ['المصروفات', formatNumber(totals.spent)],
-                  ['الصافي', formatNumber(totals.net)],
+                  ['مجموع لنا (مدين)', formatNumber(totals.collected)],
+                  ['مجموع لهم (دائن)', formatNumber(totals.spent)],
+                  ['الفرق', formatNumber(totals.net)],
                 ],
                 columns: ['التاريخ', 'الحساب', 'البيان', 'المبلغ', 'العملة', `المعادل ${mainCurrency}`],
                 numericColumns: [3, 5],
@@ -206,7 +211,8 @@ const Accounting: React.FC = () => {
         />
       </Card>
 
-      <OperationFormModal open={modal.open} operation={modal.op} onClose={() => setModal({ open: false })} />
+      <OperationFormModal open={modal.open && !!modal.op} operation={modal.op} onClose={() => setModal({ open: false })} />
+      <JournalEntryModal open={modal.open && !modal.op} onClose={() => setModal({ open: false })} />
       <ConfirmModal
         open={!!confirm}
         onClose={() => setConfirm(null)}

@@ -20,7 +20,7 @@ describe('webAccessOf', () => {
     expect(operationLimitError(a, FREE_MAX_OPERATIONS - 1)).toBeNull();
     expect(operationLimitError(a, FREE_MAX_OPERATIONS)).toMatch('100 قيد');
     expect(operationLimitError(a, FREE_MAX_OPERATIONS - 1, 2)).not.toBeNull();
-    expect(accountLimitError(a, FREE_MAX_ACCOUNTS)).toMatch('15 حساب');
+    expect(accountLimitError(a, FREE_MAX_ACCOUNTS)).toMatch('15 زبون ومورد');
   });
 
   it('mobile-only plan does not unlock the web', () => {

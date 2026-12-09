@@ -300,3 +300,42 @@ export const openingBalance = (ops: Operation[], p: Period) =>
 
 export const sortByDate = <T extends { date: string }>(rows: T[], dir: 'asc' | 'desc' = 'asc') =>
   [...rows].sort((a, b) => (dir === 'asc' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)));
+
+/* ───────── الإيرادات والمصروفات حسب طبيعة الحساب ───────── */
+
+export interface ProfitAndLoss {
+  /** صافي الإيرادات: الدائن − المدين على حسابات الإيرادات */
+  revenue: number;
+  /** صافي المصروفات: المدين − الدائن على حسابات المصروفات */
+  expense: number;
+  /** الربح (موجب) أو الخسارة (سالب) */
+  net: number;
+}
+
+/**
+ * الربح والخسارة من تصنيف الحساب لا من إشارة القيد: القبض من زبون أو الصرف لمورد
+ * لا يُعدّ إيراداً ولا مصروفاً، فقط القيود على حسابات الإيرادات والمصروفات.
+ */
+export const profitAndLoss = (ops: Operation[], accountsById: Record<string, Pick<Account, 'category'>>): ProfitAndLoss => {
+  let revenue = 0;
+  let expense = 0;
+  for (const o of ops) {
+    const cat = accountsById[o.accountId]?.category;
+    if (cat === 'revenue') revenue -= o.amountUSD;
+    else if (cat === 'expense') expense += o.amountUSD;
+  }
+  return { revenue, expense, net: revenue - expense };
+};
+
+/* ───────── حد الخطة المجانية ───────── */
+
+const PARTY_ROLES = new Set(['customer', 'supplier', 'merchant', 'employee']);
+const CHART_CATEGORIES = new Set(['asset', 'liability', 'equity', 'revenue', 'expense']);
+
+/**
+ * هل يُحسب الحساب ضمن حد الخطة المجانية؟ يُحسب الزبائن والموردون والموظفون والحسابات
+ * العامة بلا تصنيف. حسابات دليل الحسابات (أصول/خصوم/إيرادات/...) التي تنشئها القوالب
+ * أو المنصة تلقائياً (المبيعات، الضريبة، الزبون النقدي...) لا تُحسب.
+ */
+export const countsTowardFreeLimit = (a: Pick<Account, 'category'>, role: string, system = false) =>
+  !system && (PARTY_ROLES.has(role) || !CHART_CATEGORIES.has(String(a.category)));

@@ -7,6 +7,7 @@ import { useApp } from '../context/AppContext';
 import { usePos } from '../context/PosContext';
 import { AREAS, Level, LEVEL_LABELS, Perms, ROLES, TeamMember, TeamRole } from '../lib/team';
 import { createMember, MemberDraft, resetPassword, saveMember, setMemberActive, useTeam } from '../lib/teamApi';
+import { SUBSCRIBE_WHATSAPP } from '../lib/subscription';
 
 interface Row {
   uid: string;
@@ -287,15 +288,18 @@ const Team: React.FC = () => {
         title="الفريق والصلاحيات"
         description="أضف محاسباً أو مدير فرع أو كاشيراً أو مدققاً، وحدد ما يراه وما يعدّله. كل تعديل يُسجَّل باسم صاحبه في سجل التعديلات"
         actions={
-          <Button icon="plus" onClick={() => setEdit({ row: null })}>
+          <Button icon="plus" disabled={denied} onClick={() => setEdit({ row: null })}>
             إضافة عضو
           </Button>
         }
       />
       {denied && (
         <Card className="mb-6 border-warning-100 bg-warning-50 p-4 text-sm text-warning-700">
-          قواعد الفريق لم تُنشر بعد على Firebase، فلا يمكن إضافة أعضاء ولا يعمل سجل التعديلات. انشر ملف <span dir="ltr">firebase/database.rules.json</span> (
-          <span dir="ltr">firebase deploy --only database</span>).
+          ميزة الفريق والصلاحيات غير مفعّلة بعد على حسابك، فلا يمكن إضافة أعضاء الآن.{' '}
+          <a href={`https://wa.me/${SUBSCRIBE_WHATSAPP}`} target="_blank" rel="noreferrer" className="font-medium underline">
+            تواصل معنا لتفعيلها
+          </a>
+          .
         </Card>
       )}
       {msg && <p className="mb-4 rounded-lg bg-info-50 px-3 py-2 text-sm text-info-700">{msg}</p>}

@@ -10,6 +10,7 @@ import { AuditEntry, ROLE_NAMES } from '../lib/audit';
 import { AREAS } from '../lib/team';
 import { formatDate } from '../lib/format';
 import { downloadFile } from '../lib/export';
+import { SUBSCRIBE_WHATSAPP } from '../lib/subscription';
 
 const PAGE = 300;
 
@@ -139,7 +140,10 @@ const Audit: React.FC = () => {
       />
       {denied && (
         <Card className="mb-6 border-warning-100 bg-warning-50 p-4 text-sm text-warning-700">
-          لا يمكن قراءة السجل: قواعد Firebase الجديدة لم تُنشر بعد (<span dir="ltr">firebase deploy --only database</span>)، أو ليس لديك صلاحية عرضه.
+          سجل التعديلات غير متاح لحسابك الآن: إما أن الميزة لم تُفعَّل بعد، أو ليس لديك صلاحية عرضه.{' '}
+          <a href={`https://wa.me/${SUBSCRIBE_WHATSAPP}`} target="_blank" rel="noreferrer" className="font-medium underline">
+            تواصل معنا
+          </a>
         </Card>
       )}
       <Card className="mb-4 p-4">

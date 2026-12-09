@@ -132,7 +132,7 @@ const ReferralCard: React.FC = () => {
 
 const Subscription: React.FC = () => {
   const { mobileSubscription, webSubscription, webAccess } = useApp();
-  const { accounts, operations } = useLedger();
+  const { operations, limitedCount } = useLedger();
   const [kind, setKind] = useState<SubKind>(webAccess.kind || 'web');
 
   const mobileKind = mobileSubscription?.kind === 'bundle' ? 'bundle' : 'mobile';
@@ -182,7 +182,7 @@ const Subscription: React.FC = () => {
               </p>
             ) : (
               <>
-                <Usage label="الحسابات" used={accounts.length} max={FREE_MAX_ACCOUNTS} />
+                <Usage label="الزبائن والموردون (حسابات الدليل غير محسوبة)" used={limitedCount} max={FREE_MAX_ACCOUNTS} />
                 <Usage label="القيود" used={operations.length} max={FREE_MAX_OPERATIONS} />
                 <p className="text-xs text-ink-subtle">
                   تبقى بياناتك ظاهرة كلها؛ الحد يمنع الإضافة فقط بعد الوصول إليه.
@@ -220,7 +220,7 @@ const Subscription: React.FC = () => {
                 <p className="text-xs text-ink-subtle">{PERIOD[plan]}</p>
                 <ul className="mt-4 flex-1 space-y-2 text-sm text-ink-muted">
                   {(plan === 'free'
-                    ? [`${FREE_MAX_ACCOUNTS} حساب`, `${FREE_MAX_OPERATIONS} قيد`, 'ميزات أساسية']
+                    ? [`${FREE_MAX_ACCOUNTS} زبون ومورد + دليل حسابات كامل`, `${FREE_MAX_OPERATIONS} قيد`, 'ميزات أساسية']
                     : PLAN_FEATURES[kind][plan]
                   ).map((f) => (
                     <li key={f} className="flex items-start gap-2">
