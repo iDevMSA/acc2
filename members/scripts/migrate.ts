@@ -34,6 +34,7 @@ const main = async () => {
       phone: emp.phone || null,
       branchId: emp.branchId || null,
       cashRegisterId: role === 'cashier' ? emp.cashRegisterId || null : null,
+      tradeSide: null,
       active: emp.active !== false,
       createdAt: now,
       updatedAt: now,
@@ -50,6 +51,24 @@ const main = async () => {
     report.billing++;
     await recountUsage(db, uid);
     report.usage++;
+  }
+
+  // المرحلة 2: نسخ التكلفة من المنتجات إلى sales/{owner}/itemCosts (لا يقرؤها الكاشير). إضافي فقط:
+  // لا يمس المنتج نفسه، والتكلفة الموجودة في itemCosts لا تُستبدل
+  const salesOwners: Record<string, any> = (await db.get('sales')) || {};
+  (report as any).itemCostsCopied = 0;
+  for (const [owner, node] of Object.entries(salesOwners)) {
+    const products = (node && node.products) || {};
+    const costs = (node && node.itemCosts) || {};
+    const u: Record<string, unknown> = {};
+    for (const [pid, p] of Object.entries<any>(products)) {
+      const c = Number(p?.costPrice);
+      if (!costs[pid] && Number.isFinite(c) && c > 0) u[`sales/${owner}/itemCosts/${pid}`] = { cost: c, updatedAt: new Date().toISOString(), source: 'migration' };
+    }
+    if (Object.keys(u).length) {
+      await db.update(u);
+      (report as any).itemCostsCopied += Object.keys(u).length;
+    }
   }
 
   console.log(JSON.stringify(report, null, 2));

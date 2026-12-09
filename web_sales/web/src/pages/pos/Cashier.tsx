@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { usePos, useScanRelay } from '../../context/PosContext';
+import { get, query, ref, orderByChild, equalTo, limitToLast } from 'firebase/database';
+import { db } from '../../config/firebase';
+import { Approval, usePos, useScanRelay } from '../../context/PosContext';
 import { useApp } from '../../context/AppContext';
 import { Badge, Button, EmptyState, Spinner, cx } from '../../components/ui/primitives';
 import Icon from '../../components/ui/Icon';
@@ -9,7 +11,7 @@ import { Field, FormError, Input, Segmented } from '../../components/ui/Form';
 import BarcodeScanner from '../../components/pos/BarcodeScanner';
 import { ProductQuickAdd } from '../../components/pos/PosForms';
 import ProductImage from '../../components/pos/ProductImage';
-import { CatalogEntry, PAY_LABELS, PayMethod, PosInvoiceItem, PosProduct, PosSession, cartTotals, priceForBranch } from '../../lib/pos';
+import { CatalogEntry, PAY_LABELS, PayMethod, PosInvoiceItem, PosInvoiceJson, PosProduct, PosSession, cartTotals, priceForBranch } from '../../lib/pos';
 import { formatNumber, formatTime } from '../../lib/format';
 
 // واجهة الكاشير (تعمل على الهاتف أولاً): جلسة الصندوق، مسح الباركود بالكاميرا أو بماسح USB/بلوتوث،
@@ -49,6 +51,10 @@ const Cashier: React.FC = () => {
   const [quickAdd, setQuickAdd] = useState<{ code: string; entry: CatalogEntry | null } | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [sessionModal, setSessionModal] = useState<'open' | 'close' | null>(null);
+  const [returnOpen, setReturnOpen] = useState(false);
+  // طلبات البيع التي لم يؤكدها الخادم بعد (بدون اتصال مثلاً)، والمرفوضة في هذه الجلسة
+  const pendingSales = pos.queue.filter((x) => x.sessionId === session?.id && (x.status === 'pending' || x.status === 'processing')).length;
+  const rejectedSales = pos.queue.filter((x) => x.sessionId === session?.id && x.status === 'rejected');
   const [toast, setToast] = useState<string | null>(null);
   const [relayed, setRelayed] = useState<string[]>([]);
   const wedge = useRef<HTMLInputElement>(null);
@@ -185,6 +191,11 @@ const Cashier: React.FC = () => {
               ))}
             </div>
           </div>
+          {sessionOpen && (
+            <button onClick={() => setReturnOpen(true)} className="h-9 rounded-lg bg-white/15 px-3 text-sm font-semibold text-white">
+              مرتجع
+            </button>
+          )}
           <button
             onClick={() => setSessionModal(sessionOpen ? 'close' : 'open')}
             className={cx('h-9 rounded-lg px-3 text-sm font-semibold', sessionOpen ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white')}
@@ -198,6 +209,21 @@ const Cashier: React.FC = () => {
           )}
         </div>
       </div>
+
+      {(pendingSales > 0 || rejectedSales.length > 0) && (
+        <div className="mb-3 space-y-1 text-sm">
+          {pendingSales > 0 && (
+            <p className="rounded-lg bg-warning-50 px-3 py-2 font-medium text-warning-700">
+              {formatNumber(pendingSales, 0)} عملية بيع بانتظار تأكيد الخادم — ستُرسل تلقائياً عند الاتصال
+            </p>
+          )}
+          {rejectedSales.slice(0, 3).map((x) => (
+            <p key={x.id} className="rounded-lg bg-danger-50 px-3 py-2 font-medium text-danger-700">
+              رفض الخادم بيعاً ({formatNumber(x.clientTotal || 0)} {currency}): {x.error}
+            </p>
+          ))}
+        </div>
+      )}
 
       {/* المسح */}
       <div className="mb-4 flex gap-2">
@@ -393,13 +419,17 @@ const Cashier: React.FC = () => {
         onClose={() => setCheckoutOpen(false)}
         items={cart}
         currency={currency}
+        maxPct={isCashier ? pos.posSettings.maxDiscountPct : null}
+        approvals={pos.approvals}
+        onRequestApproval={(amount) => pos.requestApproval({ type: 'discount', amount, registerId })}
         onConfirm={async (input) => {
           const r = await pos.checkout(registerId, { ...input, items: cart });
           setCart([]);
           return r;
         }}
       />
-      <SessionModal mode={sessionModal} onClose={() => setSessionModal(null)} registerId={registerId} session={session} currency={currency} />
+      <SessionModal mode={sessionModal} onClose={() => setSessionModal(null)} registerId={registerId} session={session} currency={currency} blind={isCashier} />
+      {returnOpen && session && <ReturnModal session={session} currency={currency} onClose={() => setReturnOpen(false)} />}
     </div>
   );
 };
@@ -437,8 +467,21 @@ const CheckoutModal: React.FC<{
   onClose: () => void;
   items: PosInvoiceItem[];
   currency: string;
-  onConfirm: (i: { method: PayMethod; paid: number; discount: number; customerName?: string; customerPhone?: string; bankName?: string }) => Promise<{ number: string; change: number }>;
-}> = ({ open, onClose, items, currency, onConfirm }) => {
+  /** حد خصم الكاشير (null = بلا حد: المالك والمدير) */
+  maxPct: number | null;
+  approvals: Approval[];
+  onRequestApproval: (amount: number) => Promise<string>;
+  onConfirm: (i: {
+    method: PayMethod;
+    paid: number;
+    discount: number;
+    customerName?: string;
+    customerPhone?: string;
+    bankName?: string;
+    approvalId?: string;
+  }) => Promise<{ number: string; change: number }>;
+}> = ({ open, onClose, items, currency, maxPct, approvals, onRequestApproval, onConfirm }) => {
+  const [approvalId, setApprovalId] = useState<string | null>(null);
   const [method, setMethod] = useState<PayMethod>('cash');
   const [paid, setPaid] = useState('');
   const [discount, setDiscount] = useState('');
@@ -459,10 +502,23 @@ const CheckoutModal: React.FC<{
     setBank('');
     setErr(null);
     setDone(null);
+    setApprovalId(null);
   }, [open]);
 
   const t = cartTotals(items, Number(discount) || 0);
   const change = (Number(paid) || 0) - t.rounded;
+  const limit = maxPct === null ? Infinity : Math.round(cartTotals(items, 0).total * maxPct) / 100;
+  const overLimit = (Number(discount) || 0) > limit + 1e-9;
+  const approval = approvals.find((a) => a.id === approvalId) || null;
+  const approved = !!approval && approval.status === 'approved' && !approval.usedBy && approval.amount + 1e-9 >= (Number(discount) || 0);
+  const askApproval = async () => {
+    setErr(null);
+    try {
+      setApprovalId(await onRequestApproval(Number(discount) || 0));
+    } catch (e: any) {
+      setErr(e?.message || 'تعذّر إرسال الطلب');
+    }
+  };
 
   const confirm = async () => {
     setBusy(true);
@@ -476,6 +532,7 @@ const CheckoutModal: React.FC<{
           customerName: name,
           customerPhone: phone,
           bankName: bank,
+          approvalId: approved ? approvalId! : undefined,
         }),
       );
     } catch (e: any) {
@@ -501,7 +558,7 @@ const CheckoutModal: React.FC<{
             <Button variant="ghost" onClick={onClose}>
               رجوع
             </Button>
-            <Button onClick={confirm} disabled={busy}>
+            <Button onClick={confirm} disabled={busy || (overLimit && !approved)}>
               تأكيد الدفع
             </Button>
           </>
@@ -515,6 +572,7 @@ const CheckoutModal: React.FC<{
           </span>
           <p className="mt-3 text-sm text-ink-subtle">رقم الفاتورة</p>
           <p className="num text-lg font-bold">{done.number}</p>
+          <p className="mt-1 text-xs text-ink-subtle">يصل الرقم النهائي من الخادم خلال لحظات (أو عند عودة الاتصال)</p>
           {done.change > 0 && (
             <p className="mt-3 rounded-lg bg-warning-50 px-3 py-2 font-semibold text-warning-700">
               الباقي للزبون: <span className="num">{formatNumber(done.change)}</span> {currency}
@@ -552,6 +610,19 @@ const CheckoutModal: React.FC<{
               <Input inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className="num" />
             </Field>
           </div>
+          {overLimit && (
+            <div className="rounded-lg bg-warning-50 px-3 py-2 text-sm text-warning-800">
+              <p className="font-semibold">الخصم أكبر من حدك ({formatNumber(limit)} {currency})</p>
+              {!approval && (
+                <Button size="sm" variant="secondary" className="mt-2" onClick={askApproval}>
+                  اطلب موافقة المدير
+                </Button>
+              )}
+              {approval?.status === 'pending' && <p className="mt-1">بانتظار موافقة المدير...</p>}
+              {approval?.status === 'rejected' && <p className="mt-1 font-semibold text-danger-700">رفض المدير الخصم</p>}
+              {approved && <p className="mt-1 font-semibold text-success-700">وافق {approval?.decidedName || 'المدير'} — أكّد الدفع</p>}
+            </div>
+          )}
           <Field label="اسم الزبون (اختياري)">
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
@@ -564,14 +635,17 @@ const CheckoutModal: React.FC<{
 
 /* ───────── فتح / إغلاق الجلسة ───────── */
 
-const SessionModal: React.FC<{ mode: 'open' | 'close' | null; onClose: () => void; registerId: string; session: PosSession | null; currency: string }> = ({
-  mode,
-  onClose,
-  registerId,
-  session,
-  currency,
-}) => {
+const SessionModal: React.FC<{
+  mode: 'open' | 'close' | null;
+  onClose: () => void;
+  registerId: string;
+  session: PosSession | null;
+  currency: string;
+  /** جرد أعمى للكاشير: لا يرى المتوقع قبل العدّ */
+  blind: boolean;
+}> = ({ mode, onClose, registerId, session, currency, blind }) => {
   const { openSession, closeSession } = usePos();
+  const [result, setResult] = useState<{ overShort: number; postError?: string } | null>(null);
   const [cash, setCash] = useState('');
   const [note, setNote] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -581,18 +655,20 @@ const SessionModal: React.FC<{ mode: 'open' | 'close' | null; onClose: () => voi
     setCash('');
     setNote('');
     setErr(null);
+    setResult(null);
   }, [mode]);
 
   const r = ((session as any)?.running || {}) as Record<string, number>;
-  const expected = (session?.openingCash || 0) + (r.cash || 0);
+  const expected = (session?.openingCash || 0) + (r.cash || 0) - (r.refundCash || 0);
   const diff = (Number(cash) || 0) - expected;
 
   const submit = async () => {
     setBusy(true);
     try {
-      if (mode === 'open') await openSession(registerId, Number(cash) || 0);
-      else if (session) await closeSession(session, Number(cash) || 0, note);
-      onClose();
+      if (mode === 'open') {
+        await openSession(registerId, Number(cash) || 0);
+        onClose();
+      } else if (session) setResult(await closeSession(session, Number(cash) || 0, note));
     } catch (e: any) {
       setErr(e?.message || 'تعذّر التنفيذ');
     } finally {
@@ -607,17 +683,32 @@ const SessionModal: React.FC<{ mode: 'open' | 'close' | null; onClose: () => voi
       size="sm"
       title={mode === 'open' ? 'فتح جلسة الصندوق' : 'إغلاق الجلسة وجرد الصندوق'}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            إلغاء
+        result ? (
+          <Button className="w-full" onClick={onClose}>
+            تم
           </Button>
-          <Button variant={mode === 'close' ? 'danger' : 'primary'} onClick={submit} disabled={busy}>
-            {mode === 'open' ? 'فتح الجلسة' : 'إغلاق الجلسة'}
-          </Button>
-        </>
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              إلغاء
+            </Button>
+            <Button variant={mode === 'close' ? 'danger' : 'primary'} onClick={submit} disabled={busy}>
+              {busy ? 'جارٍ...' : mode === 'open' ? 'فتح الجلسة' : 'إغلاق الجلسة'}
+            </Button>
+          </>
+        )
       }
     >
-      {mode === 'close' && session && (
+      {result ? (
+        <div className="space-y-2 py-2 text-center">
+          <p className={cx('rounded-lg px-3 py-3 text-base font-bold', Math.abs(result.overShort) < 0.005 ? 'bg-success-50 text-success-700' : result.overShort > 0 ? 'bg-info-50 text-info-700' : 'bg-danger-50 text-danger-700')}>
+            {Math.abs(result.overShort) < 0.005 ? 'الصندوق مطابق' : result.overShort > 0 ? `زيادة ${formatNumber(result.overShort)} ${currency}` : `عجز ${formatNumber(-result.overShort)} ${currency}`}
+          </p>
+          <p className="text-sm text-ink-subtle">{result.postError ? `أُغلقت الجلسة، ولم تُرحَّل للقيود: ${result.postError}` : 'أُغلقت الجلسة ورُحّلت إلى القيود'}</p>
+        </div>
+      ) : (
+      <>
+      {mode === 'close' && session && !blind && (
         <div className="mb-4 grid grid-cols-2 gap-2 text-sm">
           {[
             ['عدد الفواتير', r.count || 0, 0],
@@ -646,6 +737,158 @@ const SessionModal: React.FC<{ mode: 'open' | 'close' | null; onClose: () => voi
         <Field label="ملاحظة" className="mt-3">
           <Input value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
+      )}
+      </>
+      )}
+      <FormError message={err} />
+    </Modal>
+  );
+};
+
+/* ───────── المرتجع ───────── */
+
+const ReturnModal: React.FC<{ session: PosSession; currency: string; onClose: () => void }> = ({ session, currency, onClose }) => {
+  const pos = usePos();
+  const { user, member } = useApp();
+  const [invoices, setInvoices] = useState<Array<PosInvoiceJson & { id: string }> | null>(null);
+  const [q, setQ] = useState('');
+  const [pick, setPick] = useState<(PosInvoiceJson & { id: string }) | null>(null);
+  const [qty, setQty] = useState<Record<string, string>>({});
+  const [method, setMethod] = useState<PayMethod>('cash');
+  const [reason, setReason] = useState('');
+  const [approvalId, setApprovalId] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<number | null>(null);
+
+  // الكاشير يرى فواتيره فقط (القواعد)، والمالك والمدير فواتير الصندوق
+  useEffect(() => {
+    const base = ref(db, `sales/${pos.ownerUid}/invoices`);
+    const qy = pos.isCashier
+      ? query(base, orderByChild('createdByUid'), equalTo(user?.uid || ''), limitToLast(100))
+      : member?.branchId
+        ? query(base, orderByChild('branchId'), equalTo(member.branchId), limitToLast(200))
+        : query(base, orderByChild('cashRegisterId'), equalTo(session.registerId), limitToLast(100));
+    get(qy)
+      .then((snap) => {
+        const v = (snap.val() || {}) as Record<string, any>;
+        setInvoices(Object.entries(v).map(([id, j]) => ({ ...j, id })).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')));
+      })
+      .catch(() => setInvoices([]));
+  }, [pos.ownerUid, pos.isCashier, user, member, session.registerId]);
+
+  const lines = useMemo(() => {
+    const m = new Map<string, { name: string; q: number; price: number; vat: number }>();
+    (pick ? (Array.isArray(pick.items) ? pick.items : Object.values(pick.items || {})) : []).forEach((i: any) => {
+      const p = m.get(i.productId);
+      m.set(i.productId, { name: i.productName, q: (p?.q || 0) + Number(i.quantity || 0), price: Number(i.unitPrice) || 0, vat: Number(i.vatRate) || 0 });
+    });
+    return Array.from(m.entries());
+  }, [pick]);
+  const chosen = lines.map(([id]) => ({ productId: id, quantity: Number(qty[id]) || 0 })).filter((x) => x.quantity > 0);
+  const estimate = useMemo(() => {
+    if (!pick) return 0;
+    const all = cartTotals(lines.map(([id, l]) => ({ productId: id, productName: l.name, quantity: l.q, unitPrice: l.price, vatRate: l.vat })), 0).total;
+    const f = all > 0 ? Math.max(0, (all - (pick.discount || 0)) / all) : 1;
+    return Math.round(chosen.reduce((t, c) => { const l = lines.find(([id]) => id === c.productId)![1]; return t + c.quantity * l.price * (1 + l.vat / 100); }, 0) * f * 100) / 100;
+  }, [pick, lines, chosen]);
+
+  const approval = pos.approvals.find((a) => a.id === approvalId) || null;
+  const needsApproval = pos.isCashier;
+  const ready = !needsApproval || (approval?.status === 'approved' && !approval.usedBy);
+  const shown = (invoices || []).filter((i) => !q.trim() || (i.number || '').includes(q.trim()));
+
+  const submit = async () => {
+    setErr(null);
+    setBusy(true);
+    try {
+      if (!pick || !chosen.length) throw new Error('اختر الكميات المرتجعة');
+      if (needsApproval && !approvalId) {
+        setApprovalId(await pos.requestApproval({ type: 'return', amount: estimate, registerId: session.registerId, invoiceId: pick.id, note: reason }));
+        return;
+      }
+      const r = await pos.returnSale({ invoiceId: pick.id, sessionId: session.id, items: chosen, method, approvalId: approvalId || undefined, reason });
+      setDone(r.amount);
+    } catch (e: any) {
+      setErr(e?.message || 'تعذّر المرتجع');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="md"
+      title="مرتجع من فاتورة"
+      footer={
+        done !== null ? (
+          <Button className="w-full" onClick={onClose}>
+            تم
+          </Button>
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              إغلاق
+            </Button>
+            {pick && (
+              <Button onClick={submit} disabled={busy || !chosen.length || (needsApproval && !!approvalId && !ready)}>
+                {needsApproval && !approvalId ? 'اطلب موافقة المدير' : 'تنفيذ المرتجع'}
+              </Button>
+            )}
+          </>
+        )
+      }
+    >
+      {done !== null ? (
+        <p className="rounded-lg bg-success-50 px-3 py-4 text-center text-base font-bold text-success-700">
+          أعد للزبون {formatNumber(done)} {currency}
+        </p>
+      ) : !pick ? (
+        <div className="space-y-3">
+          <Input placeholder="ابحث برقم الفاتورة" value={q} onChange={(e) => setQ(e.target.value)} />
+          {invoices === null ? (
+            <Spinner />
+          ) : (
+            <ul className="max-h-80 divide-y divide-line overflow-auto rounded-lg border border-line">
+              {shown.map((i) => (
+                <li key={i.id}>
+                  <button className="flex w-full items-center justify-between px-3 py-2 text-start hover:bg-slate-50" onClick={() => setPick(i)}>
+                    <span className="num text-sm font-semibold">{i.number}</span>
+                    <span className="text-xs text-ink-subtle">{formatTime(i.createdAt)}</span>
+                    <span className="num text-sm">{formatNumber(i.amountPaid || 0)}</span>
+                  </button>
+                </li>
+              ))}
+              {!shown.length && <li className="px-3 py-4 text-center text-sm text-ink-subtle">لا فواتير</li>}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-sm">
+            فاتورة <span className="num font-semibold">{pick.number}</span>
+          </p>
+          {lines.map(([id, l]) => (
+            <div key={id} className="flex items-center justify-between gap-2">
+              <span className="text-sm">
+                {l.name} <span className="text-ink-subtle">(مباع {formatNumber(l.q, 0)})</span>
+              </span>
+              <Input inputMode="decimal" className="num w-24" value={qty[id] || ''} disabled={!!approvalId} onChange={(e) => setQty((x) => ({ ...x, [id]: num(e.target.value) }))} />
+            </div>
+          ))}
+          <Segmented value={method} onChange={setMethod} options={(['cash', 'card', 'transfer'] as PayMethod[]).map((m) => ({ value: m, label: PAY_LABELS[m] }))} />
+          <Field label="السبب">
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} disabled={!!approvalId} />
+          </Field>
+          <p className="text-sm font-semibold">
+            المبلغ التقريبي: {formatNumber(estimate)} {currency}
+          </p>
+          {approval?.status === 'pending' && <p className="rounded-lg bg-warning-50 px-3 py-2 text-sm text-warning-700">بانتظار موافقة المدير...</p>}
+          {approval?.status === 'rejected' && <p className="rounded-lg bg-danger-50 px-3 py-2 text-sm text-danger-700">رفض المدير المرتجع</p>}
+          {ready && approval && <p className="rounded-lg bg-success-50 px-3 py-2 text-sm text-success-700">وافق {approval.decidedName || 'المدير'} — نفّذ المرتجع</p>}
+        </div>
       )}
       <FormError message={err} />
     </Modal>

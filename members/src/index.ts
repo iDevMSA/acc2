@@ -3,6 +3,10 @@
 //   billingMobile / billingWeb                       كلما تغيّر اشتراك: يحدّث billing/{uid} الذي تقرؤه القواعد
 //   usageAccounts / usageOperations                  عدادات حدود الخطة المجانية usage/{uid}
 //   auditUsers / auditErp / auditSales               سجل التعديلات من الخادم: المنفّذ من رمز الدخول نفسه
+// والمرحلة 2 (نقطة البيع من الخادم — pos.ts):
+//   posQueueSale                                     طلب بيع من الصندوق ← فاتورة بأسعار القاعدة ومخزون وتكلفة
+//   posQueuePendingCount / posSessionOpened          عدّاد الطلبات المعلّقة لكل جلسة، والجلسة المفتوحة لكل صندوق
+//   posClose / posPost / posReturn / posDecide       إغلاق الجلسة مع الترحيل، ترحيل يدوي، مرتجع، البت في طلب موافقة
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getDatabase, ServerValue } from 'firebase-admin/database';
@@ -23,13 +27,27 @@ import {
   usageDelta,
   UserError,
 } from './core';
+import { closeSession, decideApproval, onSessionOpened, pendingDelta, PosDb, postSessionCall, processReturn, processSale } from './pos';
 
 initializeApp();
 const REGION = 'us-central1';
 
-const adminDb = (): Db => {
+const adminDb = (): PosDb => {
   const db = getDatabase();
   return {
+    inc: (d) => ServerValue.increment(d),
+    transaction: async (path, fn) => {
+      // أول استدعاء لمعاملة RTDB يأتي بتخمين null قبل معرفة القيمة الحقيقية: نبدأ بالقيمة المقروءة
+      // حتى لا تُلغى المعاملة خطأً، والخادم يعيد الاستدعاء بالقيمة الحقيقية إن تغيّرت
+      const known = (await db.ref(path).get()).val();
+      let first = true;
+      const r = await db.ref(path).transaction((cur) => {
+        const guess = first && cur === null ? known : cur;
+        first = false;
+        return fn(guess);
+      });
+      return { committed: r.committed, value: r.snapshot.val() };
+    },
     get: async (path) => (await db.ref(path).get()).val(),
     update: async (updates) => {
       await db.ref().update(updates);
@@ -145,3 +163,29 @@ export const auditUsers = audit('/users/{o}/{node}/{id}', (p) =>
 );
 export const auditErp = audit('/users/{o}/erp/{node}/{id}', (p) => `erp/${p.node}/${p.id}`);
 export const auditSales = audit('/sales/{o}/{node}/{id}', (p) => `sales/${p.node}/${p.id}`);
+
+/* ───────── نقطة البيع من الخادم (المرحلة 2) ───────── */
+
+export const posQueueSale = rtdb('/sales/{o}/posQueue/{id}').onCreate(async (snap, ctx) => {
+  // الهوية من رمز الدخول فقط. كتابة إدارية (سكربت أو اختبار) تُقبل باسم createdByUid
+  const uid = ctx.authType === 'ADMIN' ? snap.val()?.createdByUid : ctx.auth?.uid;
+  const r = await processSale(adminDb(), ctx.params.o, ctx.params.id, uid, snap.val() || {});
+  if ('rejected' in r) logger.warn('posQueue rejected', { o: ctx.params.o, id: ctx.params.id, error: r.rejected });
+});
+
+export const posQueuePendingCount = rtdb('/sales/{o}/posQueue/{id}').onWrite(async (change, ctx) => {
+  const before = change.before.val();
+  const after = change.after.val();
+  const d = pendingDelta(before, after);
+  const sid = (after || before)?.sessionId;
+  if (d && typeof sid === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(sid)) await adminDb().add(`sales/${ctx.params.o}/posQueuePending/${sid}`, d);
+});
+
+export const posSessionOpened = rtdb('/sales/{o}/posSessions/{id}').onCreate(async (snap, ctx) => {
+  await onSessionOpened(adminDb(), ctx.params.o, ctx.params.id, snap.val());
+});
+
+export const posClose = onCall(opts, (req) => wrap(() => closeSession(adminDb(), callerOf(req), req.data || {})));
+export const posPost = onCall(opts, (req) => wrap(() => postSessionCall(adminDb(), callerOf(req), req.data || {})));
+export const posReturn = onCall(opts, (req) => wrap(() => processReturn(adminDb(), callerOf(req), req.data || {})));
+export const posDecide = onCall(opts, (req) => wrap(() => decideApproval(adminDb(), callerOf(req), req.data || {})));

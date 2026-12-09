@@ -1,6 +1,6 @@
 // منطق العضوية والاشتراك والعدادات وسجل التعديلات — بلا Firebase مباشرة حتى يُختبر بقاعدة في الذاكرة.
 // index.ts يربطه بـ firebase-admin ودوال Cloud Functions.
-import { AREAS, areaOfWrite, isTeamRole, Perms, ROLES, sanitizePerms, TeamRole } from './shared/team';
+import { AREAS, areaOfWrite, isTeamRole, operatesRegister, Perms, ROLES, sanitizePerms, sanitizeTradeSide, TeamRole, TradeSide } from './shared/team';
 
 export interface Db {
   get(path: string): Promise<any>;
@@ -50,6 +50,7 @@ export interface MemberInput {
   perms?: unknown;
   branchId?: unknown;
   cashRegisterId?: unknown;
+  tradeSide?: unknown;
   active?: unknown;
 }
 
@@ -62,6 +63,8 @@ export interface Membership {
   phone: string | null;
   branchId: string | null;
   cashRegisterId: string | null;
+  /** فواتير البيع فقط أو الشراء فقط (القواعد تفرضها). null = الاثنتان */
+  tradeSide: TradeSide | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -94,7 +97,7 @@ const validateScope = async (db: Db, ownerUid: string, role: TeamRole, branchId:
 
 /** سجل الموظف كما يقرؤه تطبيق الهاتف (لأدوار نقطة البيع فقط) */
 export const posEmployee = (uid: string, m: Membership) =>
-  ROLES[m.role].pos && m.active
+  operatesRegister(m.role, m.perms) && m.active
     ? {
         uid,
         name: m.name,
@@ -153,6 +156,7 @@ export const createMember = async (db: Db, auth: AuthAdmin, callerUid: string, i
     phone: optStr(input.phone),
     branchId,
     cashRegisterId,
+    tradeSide: sanitizeTradeSide(role, input.tradeSide),
     active: true,
     createdAt: iso,
     updatedAt: iso,
@@ -194,6 +198,7 @@ const loadOwned = async (db: Db, callerUid: string, uid: unknown) => {
     phone: optStr(emp.phone),
     branchId: optStr(emp.branchId),
     cashRegisterId: optStr(emp.cashRegisterId),
+    tradeSide: null,
     active: emp.active !== false,
     createdAt: '',
     updatedAt: '',
@@ -221,6 +226,8 @@ export const updateMember = async (db: Db, auth: AuthAdmin, callerUid: string, i
     phone: input.phone === undefined ? prev.phone : optStr(input.phone),
     branchId,
     cashRegisterId,
+    tradeSide:
+      input.tradeSide !== undefined ? sanitizeTradeSide(role, input.tradeSide) : role === prev.role ? (prev.tradeSide ?? null) : sanitizeTradeSide(role, undefined),
     active,
     createdAt: prev.createdAt || new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString(),

@@ -11,9 +11,16 @@
 | `usageAccounts`, `usageOperations` | مشغّل | عدادات `usage/{uid}` لحدود الخطة المجانية |
 | `auditUsers`, `auditErp`, `auditSales` | مشغّل | سجل التعديلات `audit/{owner}`: المنفّذ من رمز الدخول الذي حمله الطلب (`context.auth`)، لا من بيانات المتصفح |
 
+| `posQueueSale` | مشغّل | المرحلة 2: طلب بيع من الصندوق ← فاتورة بأسعار القاعدة، رقم تسلسلي، مخزون، تكلفة، مجاميع الجلسة |
+| `posQueuePendingCount`, `posSessionOpened` | مشغّل | عدّاد الطلبات المعلّقة لكل جلسة، والجلسة المفتوحة لكل صندوق |
+| `posClose` | callable | إغلاق الجلسة: المتوقع والعجز من الخادم، ثم ترحيل القيد تلقائياً (مع تكلفة البضاعة وفروقات الصندوق) |
+| `posPost` | callable | ترحيل يدوي إن تعذّر التلقائي |
+| `posReturn` | callable | مرتجع من فاتورة (الكاشير بموافقة مدير) |
+| `posDecide` | callable | المالك أو مدير الفرع يوافق أو يرفض طلب خصم أو مرتجع |
+
 مشغّلات قاعدة البيانات من الجيل الأول لأنها وحدها تحمل هوية الكاتب.
 
-`src/shared/team.ts` نسخة حرفية من `web_sales/web/src/lib/team.ts` (الأدوار والأقسام). بعد تعديل نسخة الويب: `npm run sync`. اختبار يتأكد أن النسختين متطابقتان.
+`src/shared/team.ts` و`src/shared/pos.ts` نسختان حرفيتان من `web_sales/web/src/lib/` (الأدوار والأقسام، وحساب السلة ورقم الفاتورة). بعد تعديل نسخة الويب: `npm run sync`. اختبار يتأكد أن النسخ متطابقة. تفاصيل المرحلة 2: `firebase/SECURITY-PHASE2.md`.
 
 ## الاختبارات
 
@@ -33,7 +40,7 @@ npm run test:emulator    # المسار الكامل: Auth + Database + Function
 export GOOGLE_APPLICATION_CREDENTIALS=/path/service-account.json
 npm run scan > scan.json          # قراءة فقط: آثار استغلال S1–S4 في البيانات
 npm run migrate                   # تجربة: يطبع ما سيكتبه دون كتابة
-npm run migrate -- --apply        # إضافي فقط: memberships من موظفي نقطة البيع، billing، usage
+npm run migrate -- --apply        # إضافي فقط: memberships من موظفي نقطة البيع، billing، usage، نسخ التكلفة إلى itemCosts
 ```
 
 ## النشر

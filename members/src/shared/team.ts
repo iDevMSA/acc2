@@ -19,7 +19,10 @@ export type TeamRole =
   | 'receptionist'
   | 'viewer';
 export type Area = 'accounts' | 'cash' | 'trade' | 'stock' | 'pos' | 'reports' | 'taxes' | 'payroll' | 'budget' | 'settings' | 'audit';
-export type Level = 'none' | 'view' | 'edit';
+/** sell: تشغيل صندوق نقطة البيع فقط (للكاشير) — لا يقرأ ولا يدير بيانات نقطة البيع كاملة. لقسم نقطة البيع وحده */
+export type Level = 'none' | 'sell' | 'view' | 'edit';
+/** جهة التجارة المسموحة للعضو: فواتير البيع فقط أو الشراء فقط. null = الاثنتان */
+export type TradeSide = 'sale' | 'purchase';
 export type Perms = Record<Area, Level>;
 
 export interface TeamMember {
@@ -31,6 +34,8 @@ export interface TeamMember {
   perms: Perms;
   /** مدير الفرع وكاشيره مقيّدان بفرع */
   branchId?: string | null;
+  /** محاسب المبيعات لا يكتب فواتير شراء، ومحاسب المشتريات لا يكتب فواتير بيع */
+  tradeSide?: TradeSide | null;
   cashRegisterId?: string | null;
   active: boolean;
   /** هل لديه أي صلاحية تعديل (تستخدمه قواعد Firebase) */
@@ -39,12 +44,12 @@ export interface TeamMember {
   updatedAt?: string;
 }
 
-export const AREAS: { id: Area; label: string; hint: string; viewOnly?: boolean }[] = [
+export const AREAS: { id: Area; label: string; hint: string; viewOnly?: boolean; sell?: boolean }[] = [
   { id: 'accounts', label: 'الحسابات والقيود', hint: 'دليل الحسابات، القيود، كشوف الحسابات' },
   { id: 'cash', label: 'الصناديق والسندات والشيكات', hint: 'سندات القبض والصرف، الصناديق والبنوك، الشيكات' },
   { id: 'trade', label: 'الفواتير والعروض والإشعارات', hint: 'فواتير البيع والشراء والمرتجعات، العروض والطلبيات' },
   { id: 'stock', label: 'المخازن والأصناف', hint: 'الأصناف، حركات المخزون، الجرد' },
-  { id: 'pos', label: 'نقطة البيع', hint: 'إدارة الفروع والصناديق والمنتجات وفواتير نقطة البيع' },
+  { id: 'pos', label: 'نقطة البيع', hint: 'بيع: الصندوق فقط. عرض/تعديل: الفروع والصناديق والمنتجات والفواتير (مدير الفرع: فرعه فقط)', sell: true },
   { id: 'reports', label: 'التقارير والرسوم البيانية', hint: 'كل التقارير المالية والمخزنية', viewOnly: true },
   { id: 'taxes', label: 'الضرائب والفوترة الإلكترونية', hint: 'الإقرار الضريبي وإعدادات الضريبة' },
   { id: 'payroll', label: 'الرواتب', hint: 'مسيرات الرواتب' },
@@ -68,7 +73,7 @@ const P = (o: Partial<Perms>): Perms => ({
   ...o,
 });
 
-export const ROLES: Record<TeamRole, { label: string; description: string; perms: Perms; pos: boolean }> = {
+export const ROLES: Record<TeamRole, { label: string; description: string; perms: Perms; pos: boolean; tradeSide?: TradeSide }> = {
   financialManager: {
     label: 'مدير مالي',
     description: 'يشرف على كل الأقسام المالية والمخزون ونقطة البيع، ويرى التقارير وسجل التعديلات',
@@ -85,12 +90,14 @@ export const ROLES: Record<TeamRole, { label: string; description: string; perms
     label: 'محاسب مبيعات',
     description: 'فواتير البيع والعروض وسندات القبض، ويرى فواتير نقطة البيع والتقارير',
     pos: false,
+    tradeSide: 'sale',
     perms: P({ accounts: 'view', cash: 'edit', trade: 'edit', stock: 'view', pos: 'view', reports: 'view' }),
   },
   purchasesAccountant: {
     label: 'محاسب مشتريات',
     description: 'فواتير الشراء وطلبات الشراء والموردين وسندات الصرف، ويرى المخزون والتقارير',
     pos: false,
+    tradeSide: 'purchase',
     perms: P({ accounts: 'view', cash: 'edit', trade: 'edit', stock: 'view', reports: 'view', budget: 'edit' }),
   },
   branchManager: {
@@ -109,12 +116,13 @@ export const ROLES: Record<TeamRole, { label: string; description: string; perms
     label: 'كاشير',
     description: 'البيع من صندوقه في نقطة البيع فقط',
     pos: true,
-    perms: P({ pos: 'edit' }),
+    perms: P({ pos: 'sell' }),
   },
   receptionist: {
     label: 'موظف استقبال',
     description: 'يصدر فواتير البيع ويقبض من العملاء (مثل استقبال العيادة)',
     pos: false,
+    tradeSide: 'sale',
     perms: P({ accounts: 'view', cash: 'edit', trade: 'edit' }),
   },
   viewer: {
@@ -140,7 +148,11 @@ export const ROLE_ORDER: TeamRole[] = [
 
 export const isTeamRole = (r: unknown): r is TeamRole => typeof r === 'string' && r in ROLES;
 
-const LEVELS: Level[] = ['none', 'view', 'edit'];
+const LEVELS: Level[] = ['none', 'sell', 'view', 'edit'];
+
+/** المستويات المتاحة لقسم: "بيع" لنقطة البيع وحدها، و"عرض فقط" للأقسام التي لا تُعدَّل */
+export const levelsOf = (a: { viewOnly?: boolean; sell?: boolean }): Level[] =>
+  a.viewOnly ? ['none', 'view'] : a.sell ? ['none', 'sell', 'view', 'edit'] : ['none', 'view', 'edit'];
 
 /** صلاحيات صالحة فقط: كل قسم بمستوى معروف، والأقسام "عرض فقط" لا تُمنح تعديلاً */
 export const sanitizePerms = (role: TeamRole, perms: unknown): Perms => {
@@ -148,8 +160,12 @@ export const sanitizePerms = (role: TeamRole, perms: unknown): Perms => {
   const out = { ...ROLES[role].perms };
   AREAS.forEach((a) => {
     const v = src[a.id];
-    if (typeof v === 'string' && (LEVELS as string[]).includes(v)) out[a.id] = v as Level;
-    if (a.viewOnly && out[a.id] === 'edit') out[a.id] = 'view';
+    const allowed = levelsOf(a);
+    if (typeof v === 'string' && (LEVELS as string[]).includes(v)) {
+      if (allowed.includes(v as Level)) out[a.id] = v as Level;
+      else if (a.viewOnly && v === 'edit') out[a.id] = 'view';
+    }
+    if (!allowed.includes(out[a.id])) out[a.id] = 'none';
   });
   return out;
 };
@@ -192,9 +208,17 @@ export const canReadErp = (member: TeamMember | null, node: string) => {
   return r.some((a) => member.perms[a] !== 'none');
 };
 
-export const LEVEL_LABELS: Record<Level, string> = { none: 'لا', view: 'عرض', edit: 'تعديل' };
+export const LEVEL_LABELS: Record<Level, string> = { none: 'لا', sell: 'بيع', view: 'عرض', edit: 'تعديل' };
 
-const LEVEL_RANK: Record<Level, number> = { none: 0, view: 1, edit: 2 };
+// "بيع" لا يمنح عرض بيانات القسم: الكاشير يرى صندوقه فقط
+const LEVEL_RANK: Record<Level, number> = { none: 0, sell: 0.5, view: 1, edit: 2 };
+
+/** جهة التجارة: من المدخل إن كان صالحاً، وإلا من قالب الدور */
+export const sanitizeTradeSide = (role: TeamRole, v: unknown): TradeSide | null =>
+  v === 'sale' || v === 'purchase' ? v : v === null || v === 'all' ? null : ROLES[role].tradeSide || null;
+
+/** يشغّل صندوق بيع (له سجل موظف في sales/{owner}/employees) */
+export const operatesRegister = (role: TeamRole, perms: Perms) => ROLES[role].pos && perms.pos !== 'none';
 
 export const canWriteAny = (perms: Perms) => Object.values(perms).some((l) => l === 'edit');
 
@@ -209,6 +233,7 @@ export const parseMember = (uid: string, j: any): TeamMember => {
     role,
     perms,
     branchId: j?.branchId || null,
+    tradeSide: j?.tradeSide === 'sale' || j?.tradeSide === 'purchase' ? j.tradeSide : null,
     cashRegisterId: j?.cashRegisterId || null,
     active: j?.active !== false,
     canWrite: canWriteAny(perms),
@@ -277,11 +302,16 @@ export const areaOfWrite = (paths: string[]): Area => {
   return AREA_PRIORITY.find((a) => set.has(a)) || 'accounts';
 };
 
+// مسارات PosContext نسبية: sales/{العقدة}/... (بلا معرّف المالك)
+const SELL_PATHS = /^sales\/(posQueue|posSessions|scanRelay|barcodeCatalog|approvals)\/|^sales\/cashRegisters\/[^/]+\/sessionOpen$/;
+
 /** يرمي خطأ واضحاً إن لم يكن للعضو صلاحية تعديل هذا القسم */
 export const assertCanWrite = (member: TeamMember | null, paths: string[]) => {
   if (!member) return;
   // العضو يدير إشعاراته وتنبيهاته المخفية بنفسه
   if (paths.every((p) => /^alerts\/(dismissed|push)\//.test(p))) return;
+  // الكاشير (بيع): طلبات البيع والمرتجع، فتح جلسته، المسح عن بُعد، ذاكرة الباركود
+  if (member.perms.pos !== 'none' && paths.every((p) => SELL_PATHS.test(p))) return;
   const area = areaOfWrite(paths);
   if (!can(member, area, 'edit')) {
     const label = AREAS.find((a) => a.id === area)?.label || area;

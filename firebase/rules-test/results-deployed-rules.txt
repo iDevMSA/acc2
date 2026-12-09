@@ -144,3 +144,25 @@ ok   مشترك يعود للمجانية
 ok   الأدمن يفعّل اشتراكاً
 ok   عميل بوابة العملاء يقرأ حركات حسابه فقط
 ok   أي أحد يقرأ appUpdate ولا يكتبه إلا الأدمن
+
+## م2. الكاشير بعضوية (بيع) لا يدير ولا يقرأ كل نقطة البيع
+FAIL الكاشير بعضوية لا يقرأ sales/O كاملة ولا فواتير غيره — Expected request to fail, but it succeeded.
+FAIL الكاشير بعضوية لا يغيّر سعر منتج ولا ينشئ فرعاً أو صندوقاً — Expected request to fail, but it succeeded.
+FAIL الكاشير لا يقرأ التكلفة — Expected request to fail, but it succeeded.
+
+## م2. مدير الفرع: فرعه فقط
+ok   مدير الفرع يعدّل منتجاً وصندوقاً في فرعه ويقرأ تكلفته
+FAIL مدير الفرع لا يلمس الفرع الآخر — Expected request to fail, but it succeeded.
+FAIL مدير الفرع يقرأ فواتير فرعه فقط ولا يقرأ الشجرة كاملة — Expected request to fail, but it succeeded.
+FAIL المحاسب (بلا فرع) ما زال يقرأ نقطة البيع كاملة — Permission denied
+
+## م2. محاسب المبيعات لا يكتب فواتير شراء والعكس
+FAIL محاسب المبيعات يكتب فاتورة بيع ولا يكتب أو يعدّل فاتورة شراء — PERMISSION_DENIED: Permission denied
+FAIL محاسب المشتريات يكتب فاتورة شراء ولا يكتب فاتورة بيع — PERMISSION_DENIED: Permission denied
+FAIL المحاسب العام يكتب الاثنتين — PERMISSION_DENIED: Permission denied
+
+## م2. البيع من الخادم فقط
+FAIL الكاشير يضيف طلب بيع باسمه فقط ولا يكتب نتيجته — Expected request to fail, but it succeeded.
+FAIL مع "الخادم فقط": لا فاتورة ولا كمية ولا تسلسل ولا مجاميع جلسة من الكاشير — Expected request to fail, but it succeeded.
+FAIL لا تُفتح جلسة بمجاميع أو إغلاق مزوّر — Expected request to fail, but it succeeded.
+FAIL طلب موافقة: الكاشير يطلب باسمه معلّقاً ولا يوافق لنفسه — Expected request to fail, but it succeeded.

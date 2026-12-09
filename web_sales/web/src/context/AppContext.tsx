@@ -172,7 +172,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         companyInfo,
         currency,
         ownerUid: loading ? null : ownerUid,
-        isCashier: !!employerUid && !member,
+        // كاشير الهاتف القديم (ربط بلا عضوية)، أو عضو مستواه في نقطة البيع "بيع": واجهة الصندوق وحدها
+        isCashier: (!!employerUid && !member) || member?.perms.pos === 'sell',
         member,
         suspended,
         actor,

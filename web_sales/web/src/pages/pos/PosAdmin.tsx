@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { get, ref } from 'firebase/database';
 import { usePos } from '../../context/PosContext';
+import { useApp } from '../../context/AppContext';
 import { useLedger } from '../../context/LedgerContext';
 import { db } from '../../config/firebase';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, StatCard, Tabs, cx } from '../../components/ui/primitives';
@@ -16,7 +17,7 @@ import { formatDate, formatNumber } from '../../lib/format';
 
 // لوحة تحكم المالك لنقطة البيع: الفرع ← المخازن ← الصناديق ← حسابات الكاشير، والمنتجات بصورها، والجلسات.
 
-type Tab = 'overview' | 'branches' | 'warehouses' | 'registers' | 'cashiers' | 'products' | 'sessions';
+type Tab = 'overview' | 'branches' | 'warehouses' | 'registers' | 'cashiers' | 'products' | 'sessions' | 'approvals';
 
 const TABS: Array<{ value: Tab; label: string; icon: IconName }> = [
   { value: 'overview', label: 'الهيكل', icon: 'grid' },
@@ -26,7 +27,45 @@ const TABS: Array<{ value: Tab; label: string; icon: IconName }> = [
   { value: 'cashiers', label: 'الكاشير', icon: 'users' },
   { value: 'products', label: 'المنتجات', icon: 'box' },
   { value: 'sessions', label: 'الجلسات', icon: 'calendar' },
+  { value: 'approvals', label: 'الموافقات', icon: 'check' },
 ];
+
+/** سياسة نقطة البيع (للمالك): حد خصم الكاشير، والبيع من الخادم فقط بعد تحديث تطبيق الهاتف */
+const PosPolicy: React.FC = () => {
+  const pos = usePos();
+  const { member } = useApp();
+  const [pct, setPct] = useState(String(pos.posSettings.maxDiscountPct));
+  const [msg, setMsg] = useState<string | null>(null);
+  if (member) return null;
+  const save = (p: Parameters<typeof pos.savePosSettings>[0]) =>
+    pos.savePosSettings(p).then(
+      () => setMsg('حُفظ'),
+      (e) => setMsg(e?.message || 'تعذّر الحفظ'),
+    );
+  return (
+    <div className="grid gap-3 border-b border-line px-5 py-4 sm:grid-cols-2">
+      <div>
+        <p className="text-sm font-semibold">حد خصم الكاشير بلا موافقة</p>
+        <div className="mt-2 flex items-center gap-2">
+          <Input inputMode="decimal" className="num w-24" value={pct} onChange={(e) => setPct(e.target.value.replace(/[^0-9.]/g, ''))} />
+          <span className="text-sm text-ink-subtle">% من الفاتورة</span>
+          <Button size="sm" variant="secondary" onClick={() => save({ maxDiscountPct: Number(pct) || 0 })}>
+            حفظ
+          </Button>
+        </div>
+      </div>
+      <div>
+        <p className="text-sm font-semibold">البيع من الخادم فقط</p>
+        <p className="mt-1 text-xs text-ink-subtle">فعّله بعد تحديث تطبيق الهاتف لكل الكاشير: يمنع أي كتابة مباشرة للفواتير والمخزون، ويخفي التكلفة عن الكاشير.</p>
+        <label className="mt-2 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={pos.posSettings.serverOnly} onChange={(e) => save({ serverOnly: e.target.checked })} />
+          مفعّل
+        </label>
+      </div>
+      {msg && <p className="text-xs text-ink-subtle sm:col-span-2">{msg}</p>}
+    </div>
+  );
+};
 
 const PosAdmin: React.FC = () => {
   const [params, setParams] = useSearchParams();
@@ -48,11 +87,16 @@ const PosAdmin: React.FC = () => {
   const { posPostings, postPosSession } = useLedger();
   const [posting, setPosting] = useState<string | null>(null);
 
-  // ترحيل مبيعات جلسة مغلقة إلى القيود: نقدية/بنك مدين، مبيعات وضريبة دائن
+  // ترحيل مبيعات جلسة مغلقة إلى القيود. الجلسة التي أغلقها الخادم يرحّلها الخادم (مع التكلفة والعجز)،
+  // والجلسة القديمة المغلقة من المتصفح تُرحّل هنا كما كانت: نقدية/بنك مدين، مبيعات وضريبة دائن
   const postSession = async (s: PosSession) => {
     setPosting(s.id);
     setActionErr(null);
     try {
+      if ((s as any).closedByUid) {
+        await pos.postSession(s.id);
+        return;
+      }
       const snap = await get(ref(db, `sales/${pos.ownerUid}/invoices`));
       const sales = sessionSales(s as any, Object.values(snap.val() || {}) as any[]);
       await postPosSession({
@@ -71,6 +115,19 @@ const PosAdmin: React.FC = () => {
     }
   };
   const unposted = sessions.filter((s) => s.closedAt && !posPostings[s.id] && ((s as any).running?.total || 0) > 0);
+  const pendingApprovals = pos.approvals.filter((a) => a.status === 'pending');
+  const [decideBusy, setDecideBusy] = useState<string | null>(null);
+  const decide = async (id: string, approve: boolean) => {
+    setDecideBusy(id);
+    setActionErr(null);
+    try {
+      await pos.decideApproval(id, approve);
+    } catch (e: any) {
+      setActionErr(e?.message || 'تعذّر التنفيذ');
+    } finally {
+      setDecideBusy(null);
+    }
+  };
 
   const branchName = (id?: string | null) => branches.find((b) => b.id === id)?.name || '—';
   const whName = (id?: string | null) => warehouses.find((w) => w.id === id)?.name || '—';
@@ -224,7 +281,8 @@ const PosAdmin: React.FC = () => {
       numeric: true,
       render: (s) => {
         if (s.countedCash == null) return '—';
-        const diff = s.countedCash - (s.openingCash || 0) - (((s as any).running?.cash as number) || 0);
+        const sv = (s as any).totals?.overShort;
+        const diff = typeof sv === 'number' ? sv : s.countedCash - (s.openingCash || 0) - (((s as any).running?.cash as number) || 0);
         return <span className={Math.abs(diff) < 0.005 ? 'text-success-700' : diff < 0 ? 'text-danger-700' : 'text-info-700'}>{formatNumber(diff)}</span>;
       },
     },
@@ -236,9 +294,12 @@ const PosAdmin: React.FC = () => {
         if (!s.closedAt) return <span className="text-ink-faint">بعد الإغلاق</span>;
         if (!(((s as any).running?.total as number) > 0)) return <span className="text-ink-faint">—</span>;
         return (
-          <Button size="sm" variant="secondary" disabled={posting === s.id} onClick={() => postSession(s)}>
-            {posting === s.id ? 'جارٍ...' : 'ترحيل'}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="secondary" disabled={posting === s.id} onClick={() => postSession(s)}>
+              {posting === s.id ? 'جارٍ...' : 'ترحيل'}
+            </Button>
+            {(s as any).postError && <span className="text-xs text-danger-700">{(s as any).postError}</span>}
+          </div>
         );
       },
     },
@@ -368,6 +429,41 @@ const PosAdmin: React.FC = () => {
             </p>
           )}
           {tab === 'sessions' && <DataTable columns={sessionCols} rows={sessions} rowKey={(s) => s.id} empty={{ title: 'لا توجد جلسات بعد', icon: 'calendar' }} />}
+          {tab === 'approvals' && <PosPolicy />}
+          {tab === 'approvals' && (
+            <DataTable
+              columns={[
+                { key: 't', header: 'الطلب', render: (a) => (a.type === 'discount' ? 'خصم فوق الحد' : 'مرتجع') },
+                { key: 'w', header: 'الكاشير', render: (a) => a.requestedName },
+                { key: 'r', header: 'الصندوق', render: (a) => regName(a.registerId) },
+                { key: 'm', header: 'المبلغ', numeric: true, render: (a) => formatNumber(a.amount) },
+                { key: 'n', header: 'ملاحظة', render: (a) => a.note || '—' },
+                { key: 'd', header: 'الوقت', render: (a) => formatDate(a.createdAt, { dateStyle: 'short', timeStyle: 'short' }) },
+                {
+                  key: 's',
+                  header: '',
+                  render: (a) =>
+                    a.status === 'pending' ? (
+                      <div className="flex justify-end gap-1">
+                        <Button size="sm" disabled={decideBusy === a.id} onClick={() => decide(a.id, true)}>
+                          موافقة
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={decideBusy === a.id} onClick={() => decide(a.id, false)}>
+                          رفض
+                        </Button>
+                      </div>
+                    ) : (
+                      <Badge tone={a.status === 'approved' ? 'success' : 'danger'}>
+                        {a.status === 'approved' ? (a.usedBy ? 'استُخدمت' : 'موافق عليها') : 'مرفوضة'}
+                      </Badge>
+                    ),
+                },
+              ]}
+              rows={[...pendingApprovals, ...pos.approvals.filter((a) => a.status !== 'pending').slice(0, 50)]}
+              rowKey={(a) => a.id}
+              empty={{ title: 'لا طلبات موافقة', description: 'يطلب الكاشير موافقتك على خصم أكبر من حده أو على مرتجع.', icon: 'check' }}
+            />
+          )}
         </Card>
       )}
 

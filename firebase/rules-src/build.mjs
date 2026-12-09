@@ -55,6 +55,34 @@ const area = (o, readAreas, writeAreas, extra = {}) => ({
   ...extra,
 });
 
+/* ───────── المرحلة 2: نطاق الفرع، وجهة التجارة، ونقطة البيع من الخادم ───────── */
+const MBR = `${MEM}.child('branchId')`;
+/** العضو غير مقيّد بفرع (المحاسب، المدقق...) */
+const noBranch = or(`!${MBR}.exists()`, `${MBR}.val() === ''`);
+/** الفرع b ضمن نطاق العضو: كل الفروع لغير المقيّد، وفرعه فقط لمدير الفرع */
+const myBranch = (b) => or(noBranch, `${MBR}.val() === ${b}`);
+/** إدارة نقطة البيع لعنصر في الفرع b (قبل الكتابة وبعدها: لا ينقل مدير عنصراً من فرع غيره أو إليه) */
+const posEdit = (o, before, after) =>
+  and(editAny(o, 'pos'), or('!data.exists()', myBranch(before)), or('!newData.exists()', myBranch(after)));
+const whBranch = (o, x) => `root.child('sales').child(${o}).child('warehouses').child(${x}.child('warehouseId').val()).child('branchId').val()`;
+const prodBranch = (o, x) =>
+  `root.child('sales').child(${o}).child('warehouses').child(root.child('sales').child(${o}).child('products').child(${x}).child('warehouseId').val()).child('branchId').val()`;
+/** الخادم وحده يكتب الفاتورة والمخزون ومجاميع الجلسة حين يفعّل المالك "البيع من الخادم فقط" */
+const directPos = (o) => `root.child('sales').child(${o}).child('posSettings').child('serverOnly').val() !== true`;
+/** محاسب المبيعات لا يلمس فواتير الشراء، ومحاسب المشتريات لا يلمس فواتير البيع */
+const TS = `${MEM}.child('tradeSide').val()`;
+const sideOk = (x, field, sale, purchase) =>
+  or(
+    `!${x}.exists()`,
+    `!${MEM}.child('tradeSide').exists()`,
+    and(`${TS} === 'sale'`, or(...sale.map((k) => `${x}.child('${field}').val() === '${k}'`))),
+    and(`${TS} === 'purchase'`, or(...purchase.map((k) => `${x}.child('${field}').val() === '${k}'`))),
+  );
+const tradeDoc = (o, field, sale, purchase) => ({
+  '.read': viewAny(o, 'trade'),
+  $id: { '.write': and(editAny(o, 'trade'), sideOk('data', field, sale, purchase), sideOk('newData', field, sale, purchase)) },
+});
+
 /** حد الخطة المجانية عند إنشاء عنصر جديد (تحديث الموجود مسموح دائماً) */
 const paid = (o) =>
   and(`root.child('billing').child(${o}).child('paidUntil').isNumber()`, `root.child('billing').child(${o}).child('paidUntil').val() > now`);
@@ -123,8 +151,8 @@ const rules = {
           settings: { '.read': isMem(O), '.write': editAny(O, 'settings') },
           rates: { '.read': isMem(O), '.write': editAny(O, 'settings') },
           profile: { '.read': isMem(O), '.write': editAny(O, 'settings') },
-          invoices: area(O, ['trade'], ['trade']),
-          quotes: area(O, ['trade'], ['trade']),
+          invoices: tradeDoc(O, 'kind', ['sale', 'saleReturn'], ['purchase', 'purchaseReturn']),
+          quotes: tradeDoc(O, 'side', ['sale'], ['purchase']),
           notes: area(O, ['trade'], ['trade']),
           vouchers: area(O, ['cash'], ['cash']),
           cheques: area(O, ['cash'], ['cash']),
@@ -176,18 +204,26 @@ const rules = {
     },
     sales: {
       [O]: {
-        // عضو بصلاحية عرض نقطة البيع (محاسب، مدير فرع، مدقق) يقرأ كل بياناتها
-        '.read': or(`auth != null && (auth.uid === ${O} || ${isAdmin})`, viewAny(O, 'pos')),
+        // عضو غير مقيّد بفرع بصلاحية عرض نقطة البيع (محاسب، مدقق) يقرأ كل بياناتها. مدير الفرع: فرعه فقط (أدناه)
+        '.read': or(`auth != null && (auth.uid === ${O} || ${isAdmin})`, and(viewAny(O, 'pos'), noBranch)),
         '.write': isOwner(O),
-        // قراءة لموظف الصندوق: ما تحتاجه شاشة البيع فقط. والإدارة لمن له تعديل نقطة البيع
-        branches: { '.read': isMember(O), '.write': editAny(O, 'pos') },
-        warehouses: { '.read': isMember(O), '.write': editAny(O, 'pos') },
-        productCategories: { '.read': isMember(O), '.write': editAny(O, 'pos') },
+        // قراءة لموظف الصندوق: ما تحتاجه شاشة البيع فقط. والإدارة لمن له تعديل نقطة البيع، في فرعه إن كان مقيّداً بفرع
+        branches: {
+          '.read': isMember(O),
+          $branchId: { '.write': and(editAny(O, 'pos'), or(noBranch, and(`${MBR}.val() === $branchId`, 'data.exists()', 'newData.exists()'))) },
+        },
+        warehouses: {
+          '.read': isMember(O),
+          $whId: { '.write': posEdit(O, "data.child('branchId').val()", "newData.child('branchId').val()") },
+        },
+        productCategories: { '.read': isMember(O), '.write': and(editAny(O, 'pos'), noBranch) },
         settings: { '.read': or(isMember(O), isMem(O)), '.write': editAny(O, 'settings') },
         taxSettings: { '.read': or(isMember(O), isMem(O)), '.write': editAny(O, 'taxes') },
-        warehouseLinks: { '.read': isMember(O), '.write': editAny(O, 'pos') },
+        // سياسة نقطة البيع (حد الخصم، البيع من الخادم فقط): المالك وحده يكتبها
+        posSettings: { '.read': or(isMember(O), isMem(O)) },
+        warehouseLinks: { '.read': isMember(O), '.write': and(editAny(O, 'pos'), noBranch) },
         productMeta: { '.read': isMember(O), '.write': editAny(O, 'pos') },
-        stockTransfers: { '.write': editAny(O, 'pos') },
+        stockTransfers: { '.write': and(editAny(O, 'pos'), noBranch) },
         barcodeCatalog: {
           '.read': isMember(O),
           '.write': editAny(O, 'pos'),
@@ -196,45 +232,61 @@ const rules = {
         },
         products: {
           '.read': isMember(O),
-          '.write': editAny(O, 'pos'),
           $productId: {
-            // البيع ينقص الكمية فقط
+            '.write': posEdit(O, whBranch(O, 'data'), whBranch(O, 'newData')),
+            // البيع المباشر (قبل تفعيل "الخادم فقط") ينقص الكمية فقط
             quantity: {
               '.write': and(
                 isMember(O),
+                directPos(O),
                 'newData.isNumber()',
                 "(data.exists() && newData.val() <= data.val()) || (!data.exists() && newData.val() <= 0)",
               ),
             },
           },
         },
+        // التكلفة منفصلة عن المنتج: لا يقرؤها الكاشير (الخادم يقرؤها عند البيع)
+        itemCosts: {
+          '.read': and(or(editAny(O, 'pos'), viewAny(O, 'stock', 'accounts', 'reports')), noBranch),
+          $productId: {
+            '.read': and(editAny(O, 'pos'), myBranch(prodBranch(O, '$productId'))),
+            '.write': and(editAny(O, 'pos'), myBranch(prodBranch(O, '$productId'))),
+          },
+        },
         cashRegisters: {
           '.read': isMember(O),
-          '.write': editAny(O, 'pos'),
           $regId: {
-            sessionOpen: { '.write': and(isMember(O), inReg(O, '$regId'), 'newData.isBoolean()') },
+            '.write': posEdit(O, "data.child('branchId').val()", "newData.child('branchId').val()"),
+            sessionOpen: { '.write': and(isMember(O), inReg(O, '$regId'), 'newData.isBoolean()', or(directPos(O), 'newData.val() === true')) },
           },
         },
         invoiceSequence: {
           '.read': isMember(O),
           '.write': and(
             isMember(O),
+            directPos(O),
             "(!data.exists() && newData.val() === 1) || (data.exists() && newData.val() === data.val() + 1)",
           ),
         },
-        // الموظف يقرأ سجله فقط، ولا يكتب في الموظفين أبداً (لا ترقية ذاتية)
+        // الموظف يقرأ سجله فقط، ولا يكتب في الموظفين أبداً (لا ترقية ذاتية). مدير الفرع يقرأ موظفي فرعه
         employees: {
+          '.indexOn': ['branchId'],
+          '.read': and(editAny(O, 'pos'), "query.orderByChild === 'branchId'", `query.equalTo === ${MBR}.val()`),
           $empUid: { '.read': and(isMember(O), 'auth.uid === $empUid') },
         },
         ownerProfile: { '.read': isMember(O) },
-        // الفواتير: الكاشير ينشئ فاتورة باسمه وعلى صندوقه، ولا يقرأ إلا فواتيره، ولا يعدّل بعد الإنشاء
+        // الفواتير: الكاشير لا يقرأ إلا فواتيره، ومدير الفرع فواتير فرعه. الإنشاء المباشر قبل "الخادم فقط" فقط
         invoices: {
-          '.indexOn': ['createdByUid', 'cashRegisterId'],
-          '.read': and(isMember(O), "query.orderByChild === 'createdByUid'", 'query.equalTo === auth.uid'),
+          '.indexOn': ['createdByUid', 'cashRegisterId', 'branchId'],
+          '.read': or(
+            and(isMember(O), "query.orderByChild === 'createdByUid'", 'query.equalTo === auth.uid'),
+            and(viewAny(O, 'pos'), "query.orderByChild === 'branchId'", `query.equalTo === ${MBR}.val()`),
+          ),
           $invoiceId: {
-            '.read': and(isMember(O), "data.child('createdByUid').val() === auth.uid"),
+            '.read': or(and(isMember(O), "data.child('createdByUid').val() === auth.uid"), and(viewAny(O, 'pos'), myBranch("data.child('branchId').val()"))),
             '.write': and(
               isMember(O),
+              directPos(O),
               '!data.exists()',
               "newData.child('createdByUid').val() === auth.uid",
               `newData.child('ownerUid').val() === ${O}`,
@@ -242,20 +294,33 @@ const rules = {
             ),
           },
         },
-        // جلسات الصندوق (الويب): الكاشير يفتح جلسته ويحدّثها حتى يغلقها، ولا يرى جلسات غيره
+        // جلسات الصندوق: الكاشير يفتح جلسته بلا مجاميع (المجاميع والإغلاق من الخادم)، ولا يرى جلسات غيره
         posSessions: {
-          '.indexOn': ['cashierUid', 'registerId'],
-          '.read': and(isMember(O), "query.orderByChild === 'cashierUid'", 'query.equalTo === auth.uid'),
+          '.indexOn': ['cashierUid', 'registerId', 'branchId'],
+          '.read': or(
+            and(isMember(O), "query.orderByChild === 'cashierUid'", 'query.equalTo === auth.uid'),
+            and(viewAny(O, 'pos'), "query.orderByChild === 'branchId'", `query.equalTo === ${MBR}.val()`),
+          ),
           $sessionId: {
-            '.read': and(isMember(O), "data.child('cashierUid').val() === auth.uid"),
+            '.read': or(and(isMember(O), "data.child('cashierUid').val() === auth.uid"), and(viewAny(O, 'pos'), myBranch("data.child('branchId').val()"))),
             '.write': and(
               isMember(O),
               "newData.child('cashierUid').val() === auth.uid",
               or(
-                and('!data.exists()', "!newData.child('closedAt').exists()", inReg(O, "newData.child('registerId').val()")),
                 and(
+                  '!data.exists()',
+                  inReg(O, "newData.child('registerId').val()"),
+                  `newData.child('branchId').val() === root.child('sales').child(${O}).child('cashRegisters').child(newData.child('registerId').val()).child('branchId').val()`,
+                  "newData.child('openingCash').isNumber()",
+                  "newData.child('openingCash').val() >= 0",
+                  ...['closedAt', 'closedAtMs', 'running', 'late', 'totals', 'countedCash', 'postError', 'closedByUid'].map((k) => `!newData.child('${k}').exists()`),
+                ),
+                // التحديث المباشر (المسار القديم قبل "الخادم فقط")
+                and(
+                  directPos(O),
                   "data.child('cashierUid').val() === auth.uid",
                   "!data.child('closedAt').exists()",
+                  "!data.child('closedAtMs').exists()",
                   "newData.child('registerId').val() === data.child('registerId').val()",
                   "newData.child('openedAt').val() === data.child('openedAt').val()",
                   "newData.child('openingCash').val() === data.child('openingCash').val()",
@@ -264,6 +329,54 @@ const rules = {
             ),
           },
         },
+        // طابور البيع: الكاشير يضيف طلباً باسمه ولا يعدّله، والخادم يعالجه (members/posQueueSale)
+        posQueue: {
+          '.indexOn': ['createdByUid', 'sessionId'],
+          '.read': and(or(isMember(O), isMem(O)), "query.orderByChild === 'createdByUid'", 'query.equalTo === auth.uid'),
+          $id: {
+            '.read': and(or(isMember(O), isMem(O)), "data.child('createdByUid').val() === auth.uid"),
+            '.write': and(or(isMember(O), isMem(O)), '!data.exists()', "newData.child('createdByUid').val() === auth.uid"),
+            '.validate': and(
+              "newData.hasChildren(['sessionId', 'registerId', 'items', 'createdByUid'])",
+              "!newData.child('status').exists()",
+              "!newData.child('invoiceId').exists()",
+            ),
+          },
+        },
+        // طلبات الموافقة (خصم فوق الحد، مرتجع): الكاشير يطلب باسمه وفرعه، والبت عبر الدالة posDecide
+        approvals: {
+          '.indexOn': ['requestedBy', 'branchId', 'status'],
+          '.read': or(
+            and(isMember(O), "query.orderByChild === 'requestedBy'", 'query.equalTo === auth.uid'),
+            and(editAny(O, 'pos'), "query.orderByChild === 'branchId'", `query.equalTo === ${MBR}.val()`),
+          ),
+          $id: {
+            '.read': or(and(isMember(O), "data.child('requestedBy').val() === auth.uid"), and(editAny(O, 'pos'), myBranch("data.child('branchId').val()"))),
+            '.write': and(
+              isMember(O),
+              '!data.exists()',
+              "newData.child('requestedBy').val() === auth.uid",
+              "newData.child('status').val() === 'pending'",
+              "newData.child('type').val() === 'discount' || newData.child('type').val() === 'return'",
+              `newData.child('branchId').val() === ${emp(O)}.child('branchId').val()`,
+              "!newData.child('usedBy').exists()",
+              "!newData.child('decidedBy').exists()",
+            ),
+          },
+        },
+        // المرتجعات: الخادم يكتبها. المنفّذ يرى مرتجعاته، ومدير الفرع مرتجعات فرعه
+        returns: {
+          '.indexOn': ['byUid', 'branchId'],
+          '.read': or(
+            and(isMember(O), "query.orderByChild === 'byUid'", 'query.equalTo === auth.uid'),
+            and(viewAny(O, 'pos'), "query.orderByChild === 'branchId'", `query.equalTo === ${MBR}.val()`),
+          ),
+        },
+        // يكتبها الخادم وحده ولا يقرؤها الموظف: تكلفة كل فاتورة، الكميات المرتجعة، الطلبات المعلّقة، الجلسة المفتوحة
+        posCosts: {},
+        returnedQty: {},
+        posQueuePending: {},
+        registerOpenSession: {},
         scanRelay: {
           $regId: {
             '.read': isMember(O),
