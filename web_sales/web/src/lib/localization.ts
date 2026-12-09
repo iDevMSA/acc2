@@ -2,15 +2,30 @@
 // وبيانات كل دولة التي يضبطها معالج إعداد المنشأة (صفحة /setup).
 // القيم افتراضية قابلة للتعديل — راجعها مع محاسبك قبل الاعتماد عليها.
 
+import { MODULE_KEYS, ModuleKey } from './activities';
+
 export type Sector = 'private' | 'government';
-export type Activity = 'trading' | 'services' | 'manufacturing' | 'restaurant' | 'contracting';
+/** نوع المحرك: يحدد الهيكل الأساسي لدليل الحسابات. النشاط الفرعي الدقيق في activityTemplateId (lib/activities.ts) */
+export type Activity = 'trading' | 'services' | 'manufacturing' | 'restaurant' | 'contracting' | 'exchange' | 'agriculture' | 'nonprofit';
 export type CalendarMode = 'gregorian' | 'both';
+
+export interface CustomTemplateAccount {
+  code: string;
+  name: string;
+  category: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+}
 
 /** إعداد المنشأة — users/{owner}/erp/profile (عقدة للويب وحده) */
 export interface BusinessProfile {
   country: string;
   sector: Sector;
   activity: Activity;
+  /** activity_template_id: النشاط الفرعي المختار من كتالوج الأنشطة (فارغ في الإعدادات القديمة) */
+  activityTemplateId?: string;
+  /** الوحدات الاختيارية المفعّلة لهذا النشاط (undefined = الكل ظاهر كما كان) */
+  modules?: ModuleKey[];
+  /** حسابات أضافها المستخدم إلى قالبه بعد الإنشاء */
+  customAccounts?: CustomTemplateAccount[];
   /** شهر بداية السنة المالية 1..12 */
   fiscalYearStartMonth: number;
   calendar: CalendarMode;
@@ -27,6 +42,9 @@ export const ACTIVITY_LABELS: Record<Activity, string> = {
   manufacturing: 'صناعي',
   restaurant: 'مطاعم ومقاهٍ',
   contracting: 'مقاولات',
+  exchange: 'صرافة وحوالات مالية',
+  agriculture: 'زراعة وثروة حيوانية',
+  nonprofit: 'غير ربحي (جمعيات ومؤسسات خيرية)',
 };
 
 export const MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
@@ -84,6 +102,21 @@ export const parseProfile = (j: any): BusinessProfile | null => {
     activity: (Object.keys(ACTIVITY_LABELS) as Activity[]).includes(j.activity) ? j.activity : 'trading',
     fiscalYearStartMonth: Number.isInteger(m) && m >= 1 && m <= 12 ? m : 1,
     calendar: j.calendar === 'both' ? 'both' : 'gregorian',
+    activityTemplateId: j.activityTemplateId ? String(j.activityTemplateId) : '',
+    // قاعدة البيانات تحذف المصفوفة الفارغة: نشاط مختار بلا وحدات = كل الوحدات مطفأة. الحكومي والإعداد القديم يريان كل شيء
+    modules:
+      j.sector === 'government'
+        ? undefined
+        : Array.isArray(j.modules)
+          ? j.modules.filter((m: unknown) => MODULE_KEYS.includes(m as ModuleKey))
+          : j.activityTemplateId
+            ? []
+            : undefined,
+    customAccounts: Array.isArray(j.customAccounts)
+      ? j.customAccounts
+          .filter((x: any) => x && x.name && ['asset', 'liability', 'equity', 'revenue', 'expense'].includes(x.category))
+          .map((x: any) => ({ code: String(x.code || ''), name: String(x.name), category: x.category }))
+      : [],
     crNumber: j.crNumber ? String(j.crNumber) : '',
     setupAt: j.setupAt ? String(j.setupAt) : '',
   };

@@ -9,13 +9,22 @@ import { useLedger } from '../context/LedgerContext';
 import { useTaxSettings } from '../hooks/useTaxSettings';
 import { CATEGORY_LABELS } from '../lib/ledger';
 import { formatPercent } from '../lib/format';
-import { buildChartTemplate, CHAPTER_LABELS, ChartPlanRow, planChart, SettingKey } from '../lib/coaTemplates';
+import { buildChartTemplate, CHAPTER_LABELS, ChartPlanRow, nextCustomCode, planChart, SettingKey } from '../lib/coaTemplates';
+import {
+  ACTIVITY_CATEGORIES,
+  findActivityCategory,
+  findActivityTemplate,
+  MODULE_KEYS,
+  MODULES,
+  ModuleKey,
+} from '../lib/activities';
 import {
   Activity,
   ACTIVITY_LABELS,
   amountInWords,
   BusinessProfile,
   CalendarMode,
+  CustomTemplateAccount,
   COUNTRY_PROFILES,
   findCountryProfile,
   fiscalYearOf,
@@ -52,11 +61,16 @@ const Setup: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [catId, setCatId] = useState<string>(() => findActivityCategory(profile?.activityTemplateId)?.id || '');
+  const [newAcc, setNewAcc] = useState<{ name: string; category: CustomTemplateAccount['category'] }>({ name: '', category: 'expense' });
 
   // أول تحميل للإعداد المحفوظ
   const savedAt = profile?.setupAt;
   useEffect(() => {
-    if (profile) setDraft(profile);
+    if (profile) {
+      setDraft(profile);
+      setCatId(findActivityCategory(profile.activityTemplateId)?.id || '');
+    }
   }, [savedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const country = findCountryProfile(draft.country);
@@ -72,10 +86,52 @@ const Setup: React.FC = () => {
 
   const pick = (country: string, sector: Sector, activity: Activity = draft.activity) => {
     const s = suggestedProfile(country, sector, activity);
-    setDraft((d) => ({ ...s, crNumber: d.crNumber }));
+    setDraft((d) => ({
+      ...s,
+      crNumber: d.crNumber,
+      activityTemplateId: d.activityTemplateId,
+      customAccounts: d.customAccounts,
+      // القطاع الحكومي يرى كل القوائم كما كان
+      modules: sector === 'government' ? undefined : d.modules,
+    }));
     setUnchecked(new Set());
     setDone(null);
   };
+
+  const activityTpl = findActivityTemplate(draft.activityTemplateId);
+  const category = ACTIVITY_CATEGORIES.find((c) => c.id === catId);
+
+  const chooseActivity = (id: string) => {
+    const t = findActivityTemplate(id);
+    if (!t) return;
+    setDraft((d) => ({ ...d, activityTemplateId: t.id, activity: t.kind, modules: [...t.modules] }));
+    setUnchecked(new Set());
+    setDone(null);
+  };
+
+  const chooseCategory = (id: string) => {
+    setCatId(id);
+    const first = ACTIVITY_CATEGORIES.find((c) => c.id === id)?.activities[0];
+    if (first) chooseActivity(first.id);
+  };
+
+  const toggleModule = (m: ModuleKey, on: boolean) =>
+    setDraft((d) => {
+      const cur = d.modules ?? [...MODULE_KEYS];
+      return { ...d, modules: on ? Array.from(new Set([...cur, m])) : cur.filter((x) => x !== m) };
+    });
+
+  const addCustom = () => {
+    const name = newAcc.name.trim();
+    if (!name) return;
+    const code = nextCustomCode(newAcc.category, [...template.map((t) => t.code), ...accounts.map((x) => x.code)]);
+    setDraft((d) => ({ ...d, customAccounts: [...(d.customAccounts || []), { code, name, category: newAcc.category }] }));
+    setNewAcc((x) => ({ ...x, name: '' }));
+    setDone(null);
+  };
+
+  const removeCustom = (code: string) =>
+    setDraft((d) => ({ ...d, customAccounts: (d.customAccounts || []).filter((x) => x.code !== code) }));
 
   const run = async () => {
     setBusy(true);
@@ -185,7 +241,7 @@ const Setup: React.FC = () => {
     <>
       <PageHeader
         title="إعداد المنشأة"
-        description="اختر الدولة والقطاع والنشاط، فنضبط السنة المالية والتقويم والضريبة ودليل الحسابات المناسب. الإعداد يضيف ولا يعدّل أي حساب أو قيد موجود."
+        description="اختر الدولة والقطاع ومجال نشاطك، فنضبط السنة المالية والتقويم والضريبة ودليل الحسابات المناسب. الإعداد يضيف ولا يعدّل أي حساب أو قيد موجود."
       />
 
       {profile && (
@@ -193,7 +249,9 @@ const Setup: React.FC = () => {
           <span className="font-medium text-ink">الإعداد الحالي:</span>
           <span>{findCountryProfile(profile.country)?.name || profile.country}</span>
           <span>{SECTOR_LABELS[profile.sector]}</span>
-          {profile.sector === 'private' && <span>{ACTIVITY_LABELS[profile.activity]}</span>}
+          {profile.sector === 'private' && (
+            <span>{findActivityTemplate(profile.activityTemplateId)?.label || ACTIVITY_LABELS[profile.activity]}</span>
+          )}
           <span className="text-ink-subtle">السنة المالية تبدأ في {MONTHS_AR[profile.fiscalYearStartMonth - 1]}</span>
         </Card>
       )}
@@ -230,15 +288,53 @@ const Setup: React.FC = () => {
               />
             </Field>
             {draft.sector === 'private' ? (
-              <Field label="النشاط" hint="يحدد حسابات الإيرادات والتكاليف في الدليل">
-                <Select value={draft.activity} onChange={(e) => pick(draft.country, 'private', e.target.value as Activity)}>
-                  {(Object.keys(ACTIVITY_LABELS) as Activity[]).map((a) => (
-                    <option key={a} value={a}>
-                      {ACTIVITY_LABELS[a]}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
+              <div className="space-y-4">
+                <p className="text-sm text-ink-muted">اختر مجال نشاط منشأتك لنجهز لك النظام المحاسبي المناسب.</p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="التصنيف الرئيسي">
+                    <Select value={catId} onChange={(e) => chooseCategory(e.target.value)}>
+                      <option value="" disabled>
+                        اختر التصنيف
+                      </option>
+                      {ACTIVITY_CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="النشاط الفرعي">
+                    <Select
+                      value={category?.activities.some((x) => x.id === draft.activityTemplateId) ? draft.activityTemplateId : ''}
+                      onChange={(e) => chooseActivity(e.target.value)}
+                      disabled={!category}
+                    >
+                      <option value="" disabled>
+                        {category ? 'اختر النشاط' : 'اختر التصنيف أولاً'}
+                      </option>
+                      {category?.activities.map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                </div>
+                {category && <p className="-mt-2 text-xs text-ink-subtle">{category.hint}</p>}
+                {activityTpl ? (
+                  <div className="rounded-lg border border-brand-200 bg-brand-50 px-4 py-3">
+                    <p className="text-xs text-ink-subtle">النشاط المختار</p>
+                    <p className="font-semibold text-brand-700">{activityTpl.label}</p>
+                    <p className="mt-1 text-xs text-ink-muted">سيتم تخصيص دليل الحسابات والإعدادات وفق النشاط المختار.</p>
+                  </div>
+                ) : (
+                  <p className="rounded-lg bg-warning-50 px-3 py-2 text-xs text-warning-700">
+                    {profile
+                      ? `نشاطك الحالي: ${ACTIVITY_LABELS[draft.activity]}. اختر نشاطك الفرعي لتحصل على قالب أدق.`
+                      : 'اختر التصنيف ثم النشاط الفرعي.'}
+                  </p>
+                )}
+              </div>
             ) : (
               <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-ink-subtle">
                 دليل الحسابات الحكومي مقسّم على أبواب الموازنة الأربعة. وحدة الموازنة والارتباط والمشتريات الحكومية تُبنى على هذه الأبواب.
@@ -372,9 +468,43 @@ const Setup: React.FC = () => {
           </Card>
         </div>
 
+        {draft.sector === 'private' && (
+          <Card className="xl:col-span-2">
+            <CardHeader
+              title="4. وحدات نشاطك"
+              subtitle="فعّل ما يحتاجه نشاطك فقط، فتظهر صفحاته في القائمة الجانبية. يمكنك تغييرها في أي وقت من هذه الصفحة."
+            />
+            <div className="grid gap-3 p-5 sm:grid-cols-2 lg:grid-cols-3">
+              {MODULE_KEYS.map((m) => {
+                const on = draft.modules ? draft.modules.includes(m) : true;
+                return (
+                  <label
+                    key={m}
+                    className={cx('flex items-start gap-2 rounded-lg border px-3 py-2.5', on ? 'border-brand-300 bg-brand-50' : 'border-line')}
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4 accent-brand-600"
+                      checked={on}
+                      onChange={(e) => toggleModule(m, e.target.checked)}
+                    />
+                    <span>
+                      <span className="block text-sm font-medium text-ink">
+                        {MODULES[m].label}
+                        {activityTpl?.modules.includes(m) && <span className="ms-2 text-xs font-normal text-brand-700">مقترح لنشاطك</span>}
+                      </span>
+                      <span className="block text-xs text-ink-subtle">{MODULES[m].description}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </Card>
+        )}
+
         <Card className="xl:col-span-2">
           <CardHeader
-            title="4. دليل الحسابات"
+            title={draft.sector === 'private' ? '5. دليل الحسابات (قالب نشاطك)' : '4. دليل الحسابات'}
             subtitle={`${template.length} حساباً في القالب: ${plan.filter((r) => r.existing).length} موجود، و${toCreate} سيُنشأ. ألغِ تحديد ما لا تحتاجه.`}
             actions={
               <Button onClick={run} disabled={busy || !ready}>
@@ -390,6 +520,54 @@ const Setup: React.FC = () => {
               </Link>
               .
             </p>
+          )}
+          {draft.sector === 'private' && (
+            <div className="space-y-3 border-b border-line px-5 py-4">
+              <p className="text-sm font-medium text-ink">أضف حسابات خاصة بك إلى القالب</p>
+              <div className="flex flex-wrap items-end gap-2">
+                <Field label="اسم الحساب" className="min-w-[12rem] flex-1">
+                  <Input
+                    value={newAcc.name}
+                    onChange={(e) => setNewAcc({ ...newAcc, name: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addCustom();
+                      }
+                    }}
+                    placeholder="مثال: مصروف صيانة المولد"
+                  />
+                </Field>
+                <Field label="التصنيف">
+                  <Select
+                    value={newAcc.category}
+                    onChange={(e) => setNewAcc({ ...newAcc, category: e.target.value as CustomTemplateAccount['category'] })}
+                  >
+                    {(['asset', 'liability', 'equity', 'revenue', 'expense'] as const).map((c) => (
+                      <option key={c} value={c}>
+                        {CATEGORY_LABELS[c]}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Button variant="secondary" onClick={addCustom} disabled={!newAcc.name.trim()}>
+                  <Icon name="plus" size={16} /> إضافة للقالب
+                </Button>
+              </div>
+              {!!draft.customAccounts?.length && (
+                <div className="flex flex-wrap gap-2">
+                  {draft.customAccounts.map((x) => (
+                    <span key={x.code} className="inline-flex items-center gap-1 rounded-full border border-line bg-slate-50 px-3 py-1 text-xs">
+                      <span className="num text-ink-subtle">{x.code}</span> {x.name}
+                      <button type="button" aria-label={`حذف ${x.name} من القالب`} onClick={() => removeCustom(x.code)} className="text-ink-subtle hover:text-danger-600">
+                        <Icon name="close" size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-ink-subtle">تُحفظ في قالبك وتُنشأ عند الضغط على «حفظ وتطبيق الإعداد». حذفها من هنا لا يحذف حساباً أُنشئ من قبل.</p>
+            </div>
           )}
           {(err || done) && (
             <div className="px-5 pt-4">

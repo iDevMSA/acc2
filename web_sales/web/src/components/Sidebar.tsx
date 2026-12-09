@@ -4,6 +4,8 @@ import { useApp } from '../context/AppContext';
 import Icon from './ui/Icon';
 import { cx } from './ui/primitives';
 import { visibleGroups } from './layout/navigation';
+import { useLedger } from '../context/LedgerContext';
+import { hiddenPaths } from '../lib/activities';
 import InstallButton from './pwa/InstallButton';
 
 interface SidebarProps {
@@ -37,6 +39,9 @@ export const BrandMark: React.FC<{ className?: string }> = ({ className }) => (
 
 const Sidebar: React.FC<SidebarProps> = ({ collapsed: collapsedPref, onToggle, mobileOpen, onMobileClose }) => {
   const { logout, companyInfo, user, member } = useApp();
+  const { profile } = useLedger();
+  // وحدات النشاط: تُخفى صفحات الوحدات غير المفعّلة (الإعداد القديم بلا وحدات = كل شيء ظاهر)
+  const hidden = React.useMemo(() => (profile?.modules ? hiddenPaths(profile.modules) : undefined), [profile?.modules]);
   const companyName = companyInfo?.name || 'شركتك';
   // الدرج على الجوال يُعرض دائماً موسّعاً
   const collapsed = collapsedPref && !mobileOpen;
@@ -84,7 +89,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed: collapsedPref, onToggle, m
 
         {/* التنقل */}
         <nav className="flex-1 overflow-y-auto px-3 py-4">
-          {visibleGroups(member).map((group) => (
+          {visibleGroups(member, hidden).map((group) => (
             <div key={group.label} className="mb-5">
               {!collapsed && (
                 <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-white/35">

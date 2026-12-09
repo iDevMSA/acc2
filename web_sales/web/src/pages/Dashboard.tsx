@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { useLedger } from '../context/LedgerContext';
 import { Badge, Card, CardHeader, PageHeader, StatCard } from '../components/ui/primitives';
 import DataTable, { Column } from '../components/ui/DataTable';
 import Icon from '../components/ui/Icon';
@@ -90,6 +91,7 @@ const Dashboard: React.FC = () => {
   return (
     <>
       <PageHeader title="لوحة التحكم" description="ملخص أداء المبيعات اليوم وآخر سبعة أيام" />
+      <SetupPrompt />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatCard label="إيرادات اليوم" value={formatNumber(kpis.revenue)} unit={currency} icon="wallet" tone="brand" />
@@ -190,6 +192,24 @@ const Dashboard: React.FC = () => {
         </Card>
       </div>
     </>
+  );
+};
+
+// أول خطوة بعد التسجيل: اختيار مجال النشاط ليُجهَّز دليل الحسابات والوحدات المناسبة
+const SetupPrompt: React.FC = () => {
+  const { member } = useApp();
+  const { profile, ready } = useLedger();
+  if (!ready || member || (profile && (profile.sector === 'government' || profile.activityTemplateId))) return null;
+  return (
+    <Card className="mb-6 flex flex-wrap items-center justify-between gap-3 border-brand-200 bg-brand-50 p-4">
+      <div>
+        <p className="font-semibold text-brand-700">{profile ? 'حدّد نشاطك الفرعي' : 'أكمل إعداد منشأتك'}</p>
+        <p className="text-sm text-ink-muted">اختر مجال نشاط منشأتك لنجهز لك دليل الحسابات والقوائم المناسبة له.</p>
+      </div>
+      <Link to="/setup" className="inline-flex items-center gap-1 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700">
+        <Icon name="building" size={16} /> إعداد المنشأة
+      </Link>
+    </Card>
   );
 };
 

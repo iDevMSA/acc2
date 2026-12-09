@@ -6,6 +6,7 @@ import { Account, AccountCategory, AccountRole } from './ledger';
 import { ErpSettings } from './erp';
 import { Activity, BusinessProfile, findCountryProfile } from './localization';
 import { findTaxCountry } from '../tax/countries';
+import { findActivityTemplate } from './activities';
 
 /** أبواب الموازنة الحكومية (تصنيف إحصاءات مالية الحكومة GFS المعتمد في أغلب الدول العربية) */
 export type BudgetChapter = '1' | '2' | '3' | '4';
@@ -48,12 +49,22 @@ const a = (code: string, name: string, category: AccountCategory, extra: Partial
   ...extra,
 });
 
-const tradingLike: Activity[] = ['trading', 'restaurant', 'manufacturing'];
+const tradingLike: Activity[] = ['trading', 'restaurant', 'manufacturing', 'agriculture'];
+
+const DEFAULT_REVENUE: Partial<Record<Activity, string>> = {
+  services: 'إيرادات الخدمات',
+  contracting: 'إيرادات العقود والمستخلصات',
+  restaurant: 'مبيعات الطعام والمشروبات',
+  exchange: 'أرباح بيع وشراء العملات',
+  agriculture: 'مبيعات المحاصيل والمنتجات الزراعية',
+  nonprofit: 'التبرعات النقدية',
+};
 
 const privateTemplate = (p: BusinessProfile): TemplateAccount[] => {
   const c = findCountryProfile(p.country);
   const tax = findTaxCountry(p.country);
-  const act = p.activity;
+  const tpl = findActivityTemplate(p.activityTemplateId);
+  const act = tpl?.kind ?? p.activity;
   const out: TemplateAccount[] = [
     // الأصول
     a('1101', 'الصندوق الرئيسي', 'asset', { type: 'cash', role: 'cash' }),
@@ -68,16 +79,18 @@ const privateTemplate = (p: BusinessProfile): TemplateAccount[] => {
     a('2201', 'استقطاعات الرواتب المستحقة', 'liability', { setting: 'payrollDeductionsAccountId' }),
     a('2203', `${c?.socialInsurance || 'التأمينات الاجتماعية'} المستحقة`, 'liability'),
     // حقوق الملكية
-    a('3101', 'رأس المال', 'equity'),
-    a('3201', 'الأرباح المحتجزة', 'equity', { setting: 'retainedEarningsAccountId' }),
-    a('3301', 'جاري المالك / الشركاء', 'equity'),
+    ...(act === 'nonprofit'
+      ? [
+          a('3101', 'صافي الأصول غير المقيدة', 'equity'),
+          a('3201', 'الفائض المتراكم', 'equity', { setting: 'retainedEarningsAccountId' }),
+        ]
+      : [
+          a('3101', 'رأس المال', 'equity'),
+          a('3201', 'الأرباح المحتجزة', 'equity', { setting: 'retainedEarningsAccountId' }),
+          a('3301', 'جاري المالك / الشركاء', 'equity'),
+        ]),
     // الإيرادات
-    a(
-      '4101',
-      act === 'services' ? 'إيرادات الخدمات' : act === 'contracting' ? 'إيرادات العقود والمستخلصات' : act === 'restaurant' ? 'مبيعات الطعام والمشروبات' : 'المبيعات',
-      'revenue',
-      { setting: 'salesAccountId' },
-    ),
+    a('4101', tpl?.revenueName || DEFAULT_REVENUE[act] || 'المبيعات', 'revenue', { setting: 'salesAccountId' }),
     a('4901', 'إيرادات أخرى', 'revenue'),
     // المصروفات
     a('5201', 'الرواتب والأجور', 'expense', { setting: 'salariesAccountId' }),
@@ -96,7 +109,7 @@ const privateTemplate = (p: BusinessProfile): TemplateAccount[] => {
     out.push(a('2401', 'مخصص مكافأة نهاية الخدمة', 'liability'));
     out.push(a('5210', 'مصروف مكافأة نهاية الخدمة', 'expense'));
   }
-  if (c?.zakat) {
+  if (c?.zakat && act !== 'nonprofit') {
     out.push(a('2402', 'الزكاة المستحقة', 'liability'));
     out.push(a('5211', 'مصروف الزكاة', 'expense'));
   }
@@ -124,7 +137,45 @@ const privateTemplate = (p: BusinessProfile): TemplateAccount[] => {
     out.push(a('5502', 'إيجار المعدات والآليات', 'expense'));
   }
   if (act === 'services') out.push(a('5101', 'تكاليف تقديم الخدمات', 'expense', { setting: 'purchasesAccountId' }));
+  if (act === 'exchange') {
+    out.push(a('1103', 'صندوق العملات الأجنبية', 'asset', { type: 'cash' }));
+    out.push(a('1205', 'أرصدة لدى المراسلين والوكلاء', 'asset'));
+    out.push(a('2601', 'حوالات واردة لم تُسلَّم بعد', 'liability'));
+    out.push(a('2602', 'أمانات وودائع العملاء', 'liability'));
+    out.push(a('4102', 'عمولات الحوالات', 'revenue'));
+    out.push(a('5101', 'عمولات المراسلين والوكلاء', 'expense', { setting: 'purchasesAccountId' }));
+    out.push(a('5580', 'خسائر فروقات أسعار الصرف', 'expense'));
+  }
+  if (act === 'agriculture') {
+    out.push(a('1206', 'الأصول البيولوجية (مواشٍ وأشجار مثمرة)', 'asset'));
+    out.push(a('5570', 'البذور والأسمدة والأعلاف', 'expense'));
+    out.push(a('5571', 'المبيدات والأدوية البيطرية', 'expense'));
+    out.push(a('5572', 'الري والوقود', 'expense'));
+    out.push(a('5573', 'أجور العمالة الموسمية', 'expense'));
+  }
+  if (act === 'nonprofit') {
+    out.push(a('2602', 'تبرعات مقيدة لمشاريع محددة', 'liability'));
+    out.push(a('4102', 'المنح', 'revenue'));
+    out.push(a('4103', 'اشتراكات الأعضاء', 'revenue'));
+    out.push(a('5101', 'المساعدات المقدمة للمستفيدين', 'expense', { setting: 'purchasesAccountId' }));
+    out.push(a('5560', 'مصروفات البرامج والمشاريع', 'expense'));
+  }
+  // حسابات النشاط الفرعي ثم حسابات المستخدم؛ الكود المكرر لا يُضاف مرتين
+  const extra = [...(tpl?.extras || []), ...(p.customAccounts || [])];
+  extra.forEach((x) => {
+    if (x.name.trim() && !out.some((o) => o.code === x.code)) out.push(a(x.code, x.name.trim(), x.category));
+  });
   return out;
+};
+
+/** أول كود متاح لحساب يضيفه المستخدم لقالبه: نطاق X8xx لكل تصنيف (أصول 1801، خصوم 2801...) */
+export const nextCustomCode = (category: AccountCategory, used: string[]): string => {
+  const prefix = { asset: '18', liability: '28', equity: '38', revenue: '48', expense: '58', other: '68' }[category];
+  for (let i = 1; i < 100; i++) {
+    const code = `${prefix}${String(i).padStart(2, '0')}`;
+    if (!used.includes(code)) return code;
+  }
+  return '';
 };
 
 const governmentTemplate = (p: BusinessProfile): TemplateAccount[] => {
