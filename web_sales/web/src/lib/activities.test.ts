@@ -43,8 +43,8 @@ test('user can extend the template with own accounts', () => {
 });
 
 test('modules: saved profile hides pages of switched-off modules', () => {
-  const p = parseProfile({ country: 'SA', sector: 'private', activity: 'trading', activityTemplateId: 'retail.grocery', modules: ['pos'] })!;
-  const h = hiddenPaths(p.modules!);
+  const p = parseProfile({ country: 'SA', sector: 'private', activity: 'trading', activityTemplateId: 'retail.grocery', modules: ['pos'], modulesVersion: 2 })!;
+  const h = hiddenPaths(p.modules!, p.country);
   expect(h.has('/pos')).toBe(false);
   expect(h.has('/payroll')).toBe(true);
   // مصفوفة فارغة لا تُحفظ في قاعدة البيانات: نشاط بلا وحدات = كلها مطفأة
@@ -52,4 +52,26 @@ test('modules: saved profile hides pages of switched-off modules', () => {
   // الإعداد القديم والقطاع الحكومي: كل شيء ظاهر
   expect(parseProfile({ country: 'SA' })!.modules).toBeUndefined();
   expect(parseProfile({ country: 'SA', sector: 'government', activityTemplateId: 'retail.grocery' })!.modules).toBeUndefined();
+});
+
+test('sidebar shows only what the activity needs', () => {
+  const hide = (id: string, country = 'SA') => hiddenPaths(findActivityTemplate(id)!.modules, country);
+  const exchange = hide('exchange.money_exchange');
+  ['/trade', '/warehouses', '/pos', '/payroll'].forEach((x) => expect(exchange.has(x)).toBe(true));
+  ['/rates', '/cheques', '/accounts', '/vouchers', '/cashboxes'].forEach((x) => expect(exchange.has(x)).toBe(false));
+  const grocery = hide('retail.grocery');
+  ['/pos', '/warehouses', '/trade', '/einvoice'].forEach((x) => expect(grocery.has(x)).toBe(false));
+  ['/payroll', '/rates', '/budget'].forEach((x) => expect(grocery.has(x)).toBe(true));
+  expect(hide('retail.grocery', 'JO').has('/einvoice')).toBe(true);
+  const barber = hide('personal_services.barber');
+  expect(barber.has('/payroll')).toBe(false);
+  expect(barber.has('/warehouses')).toBe(true);
+  expect(barber.has('/team')).toBe(true);
+  expect(exchange.has('/team')).toBe(false);
+  expect(hide('hospitality.catering').has('/team')).toBe(false);
+  expect(hide('retail.grocery', 'KW').has('/taxes')).toBe(true);
+  expect(grocery.has('/taxes')).toBe(false);
+  // ملف حُفظ بالإصدار الأول: الصفحات التي كانت ظاهرة دائماً تبقى ظاهرة
+  const v1 = parseProfile({ country: 'SA', activityTemplateId: 'retail.grocery', modules: ['pos'] })!;
+  expect(hiddenPaths(v1.modules!, 'SA').has('/trade')).toBe(false);
 });

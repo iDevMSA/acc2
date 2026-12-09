@@ -7,18 +7,41 @@
 
 import type { AccountCategory } from './ledger';
 import type { Activity } from './localization';
+import { findTaxCountry } from '../tax/countries';
 
 /** الوحدات الاختيارية: كل وحدة تُظهر صفحات معينة في القائمة */
-export type ModuleKey = 'pos' | 'inventory' | 'payroll' | 'cheques' | 'currencies' | 'budget';
+export type ModuleKey =
+  | 'sales'
+  | 'pos'
+  | 'inventory'
+  | 'payroll'
+  | 'cheques'
+  | 'currencies'
+  | 'einvoice'
+  | 'budget'
+  | 'team'
+  | 'analytics';
 
 export const MODULES: Record<ModuleKey, { label: string; description: string; paths: string[] }> = {
+  sales: { label: 'فواتير البيع والشراء', description: 'فواتير البيع والشراء والمرتجعات والعروض والإشعارات', paths: ['/trade', '/notes'] },
   pos: { label: 'نقطة البيع (الكاشير)', description: 'شاشة الكاشير وفواتير نقاط البيع والفروع', paths: ['/pos', '/pos-admin', '/invoices'] },
   inventory: { label: 'المخازن والأصناف', description: 'الأصناف والكميات وحركات المخزون', paths: ['/warehouses'] },
   payroll: { label: 'الموظفون والرواتب', description: 'بيانات الموظفين وكشوف الرواتب والعمولات', paths: ['/payroll'] },
   cheques: { label: 'الشيكات', description: 'الشيكات الواردة والصادرة ومواعيد استحقاقها', paths: ['/cheques'] },
   currencies: { label: 'العملات وأسعار الصرف', description: 'أسعار الصرف اليومية والتعامل بعدة عملات', paths: ['/rates'] },
+  einvoice: { label: 'الفوترة الإلكترونية', description: 'ZATCA في السعودية وETA في مصر (تظهر فقط لهاتين الدولتين)', paths: ['/einvoice'] },
   budget: { label: 'الموازنة والارتباطات', description: 'الاعتمادات وطلبات الشراء والارتباطات', paths: ['/budget', '/commitments'] },
+  team: { label: 'الفريق وسجل التعديلات', description: 'حسابات الموظفين على المنصة وصلاحياتهم ومن عدّل ماذا', paths: ['/team', '/audit'] },
+  analytics: { label: 'التحليلات والمساعد الذكي', description: 'الرسوم البيانية والأداء والمخاطر والمدقق الذكي', paths: ['/charts', '/insights', '/assistant'] },
 };
+
+/** دول الفوترة الإلكترونية المتاحة في المنصة */
+export const EINVOICE_COUNTRIES = ['SA', 'EG'];
+
+// وحدات تُضاف لكل نشاط تلقائياً: التحليلات والفوترة الإلكترونية (تختفي الأخيرة خارج السعودية ومصر)،
+// وفواتير البيع والشراء لكل نشاط إلا الصرافة والجمعيات (عملهما بالسندات)
+const withCommon = (kind: Activity, modules: ModuleKey[]): ModuleKey[] =>
+  Array.from(new Set<ModuleKey>([...(kind === 'exchange' || kind === 'nonprofit' ? [] : (['sales'] as ModuleKey[])), ...modules, 'einvoice', 'analytics']));
 
 export const MODULE_KEYS = Object.keys(MODULES) as ModuleKey[];
 
@@ -72,7 +95,8 @@ const category = (
     kind: o.kind ?? defaults.kind,
     revenueName: o.revenueName,
     extras: o.extras ?? [],
-    modules: o.modules ?? defaults.modules,
+    // الفريق وسجل التعديلات يتبع التصنيف حتى لو حدد النشاط الفرعي وحداته
+    modules: withCommon(o.kind ?? defaults.kind, [...(o.modules ?? defaults.modules), ...defaults.modules.filter((m) => m === 'team')]),
   })),
 });
 
@@ -96,7 +120,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'exchange',
     'الصرافة والحوالات المالية',
     'بيع وشراء العملات، الحوالات الواردة والصادرة، الوكلاء والمراسلون',
-    { kind: 'exchange', modules: ['currencies', 'cheques'] },
+    { kind: 'exchange', modules: ['currencies', 'cheques', 'team'] },
     [
       ['money_exchange', 'محلات الصرافة وتبديل العملات'],
       ['remittance', 'مكاتب وشركات الحوالات المالية', { extras: [lia('2613', 'حوالات صادرة قيد التنفيذ')] }],
@@ -137,7 +161,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'wholesale',
     'تجارة الجملة والتوزيع',
     'تجار الجملة والموزعون والمستوردون',
-    { kind: 'trading', modules: ['inventory', 'cheques', 'payroll'] },
+    { kind: 'trading', modules: ['inventory', 'cheques', 'payroll', 'team'] },
     [
       ['food', 'جملة المواد الغذائية', { extras: [damaged, delivery] }],
       ['cleaning', 'جملة مواد التنظيف', { extras: [delivery] }],
@@ -159,7 +183,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'hospitality',
     'المطاعم والضيافة',
     'مطاعم ومقاهٍ ومخابز وفنادق وتموين',
-    { kind: 'restaurant', modules: ['pos', 'inventory', 'payroll'] },
+    { kind: 'restaurant', modules: ['pos', 'inventory', 'payroll', 'team'] },
     [
       ['restaurant', 'المطاعم'],
       ['cafe', 'الكافيهات والمقاهي'],
@@ -198,7 +222,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'professional',
     'المكاتب والخدمات المهنية',
     'عقارات ومحاماة ومحاسبة وهندسة واستشارات وتسويق وبرمجة',
-    { kind: 'services', modules: ['payroll', 'cheques'] },
+    { kind: 'services', modules: ['payroll', 'cheques', 'team'] },
     [
       ['real_estate_office', 'مكاتب العقارات', { revenueName: 'عمولات الوساطة العقارية', extras: [securityDeposits] }],
       ['law', 'مكاتب المحاماة', { revenueName: 'أتعاب المحاماة', extras: [lia('2614', 'أمانات الموكلين'), exp('5626', 'رسوم المحاكم والقضايا')] }],
@@ -218,7 +242,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'health',
     'الصحة والطب',
     'عيادات ومراكز طبية ومختبرات',
-    { kind: 'services', modules: ['pos', 'payroll', 'inventory'] },
+    { kind: 'services', modules: ['pos', 'payroll', 'inventory', 'team'] },
     [
       ['clinic', 'العيادات الطبية', { revenueName: 'إيرادات الكشوفات والعلاج', extras: [ast('1213', 'مستحقات شركات التأمين الطبي'), exp('5630', 'المستلزمات الطبية المستهلكة')] }],
       ['dental', 'عيادات الأسنان', { revenueName: 'إيرادات علاج الأسنان', extras: [ast('1213', 'مستحقات شركات التأمين الطبي'), exp('5630', 'المستلزمات الطبية المستهلكة'), exp('5631', 'أجور معامل الأسنان')] }],
@@ -235,7 +259,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'manufacturing',
     'الصناعة والتصنيع',
     'مصانع وورش إنتاج',
-    { kind: 'manufacturing', modules: ['inventory', 'payroll', 'cheques'] },
+    { kind: 'manufacturing', modules: ['inventory', 'payroll', 'cheques', 'team'] },
     [
       ['beverages', 'مصانع المشروبات', { extras: [ast('1215', 'العبوات والتغليف'), damaged] }],
       ['food', 'مصانع المواد الغذائية', { extras: [ast('1215', 'العبوات والتغليف'), damaged] }],
@@ -270,7 +294,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'real_estate',
     'العقارات والإنشاءات',
     'تطوير ومقاولات وتأجير وإدارة أملاك',
-    { kind: 'contracting', modules: ['payroll', 'cheques', 'inventory'] },
+    { kind: 'contracting', modules: ['payroll', 'cheques', 'inventory', 'team'] },
     [
       ['developer', 'شركات التطوير العقاري', { revenueName: 'مبيعات الوحدات العقارية', extras: [ast('1216', 'عقارات تحت التطوير'), customerDeposits] }],
       ['contracting', 'شركات المقاولات'],
@@ -285,7 +309,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'logistics',
     'النقل والخدمات اللوجستية',
     'نقل وشحن وتوصيل وتخزين وتأجير سيارات',
-    { kind: 'services', modules: ['payroll', 'cheques'] },
+    { kind: 'services', modules: ['payroll', 'cheques', 'team'] },
     [
       ['land_transport', 'شركات النقل البري', { revenueName: 'إيرادات النقل', extras: [fuel, vehicleMaint, insurance] }],
       ['shipping_delivery', 'شركات الشحن والتوصيل', { revenueName: 'إيرادات الشحن والتوصيل', extras: [fuel, vehicleMaint, lia('2617', 'مبالغ محصّلة لصالح المتاجر (الدفع عند الاستلام)')] }],
@@ -299,7 +323,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
     'education',
     'التعليم والتدريب',
     'مدارس وحضانات ومراكز تدريب ومعاهد',
-    { kind: 'services', modules: ['payroll'] },
+    { kind: 'services', modules: ['payroll', 'team'] },
     [
       ['private_school', 'المدارس الخاصة', { revenueName: 'الرسوم الدراسية', extras: [rev('4110', 'رسوم النقل المدرسي'), unearned, exp('5642', 'الكتب والمستلزمات التعليمية')] }],
       ['nursery', 'الحضانات ورياض الأطفال', { revenueName: 'رسوم الحضانة', extras: [unearned, supplies] }],
@@ -323,7 +347,7 @@ export const ACTIVITY_CATEGORIES: ActivityCategory[] = [
       ['gym', 'مراكز اللياقة البدنية', { revenueName: 'اشتراكات الأعضاء', extras: [unearned, rev('4110', 'مبيعات المكملات والمنتجات')], modules: ['pos', 'payroll'] }],
       ['media', 'شركات الإعلام والإنتاج', { revenueName: 'إيرادات الإنتاج والإعلانات', extras: [subcontract, exp('5646', 'تكاليف الإنتاج المباشرة')] }],
       ['ecommerce', 'التجارة الإلكترونية', { kind: 'trading', extras: [delivery, exp('5647', 'عمولات بوابات الدفع والمنصات'), software], modules: ['inventory'] }],
-      ['multi', 'الشركات متعددة الأنشطة', { kind: 'trading', extras: [rev('4110', 'إيرادات الخدمات')], modules: ['inventory', 'payroll', 'cheques'] }],
+      ['multi', 'الشركات متعددة الأنشطة', { kind: 'trading', extras: [rev('4110', 'إيرادات الخدمات')], modules: ['inventory', 'payroll', 'cheques', 'team'] }],
     ],
   ),
 ];
@@ -335,6 +359,14 @@ export const findActivityTemplate = (id?: string | null): ActivityTemplate | und
 export const findActivityCategory = (id?: string | null): ActivityCategory | undefined =>
   id ? ACTIVITY_CATEGORIES.find((c) => c.id === id || id.startsWith(`${c.id}.`)) : undefined;
 
-/** الصفحات المخفية من القائمة: صفحات كل وحدة غير مفعّلة */
-export const hiddenPaths = (enabled: ModuleKey[]): Set<string> =>
-  new Set(MODULE_KEYS.filter((m) => !enabled.includes(m)).flatMap((m) => MODULES[m].paths));
+/** الصفحات المخفية من القائمة: صفحات كل وحدة غير مفعّلة، والفوترة الإلكترونية في دولة لا تدعمها المنصة */
+export const hiddenPaths = (enabled: ModuleKey[], country?: string): Set<string> => {
+  const out = new Set(MODULE_KEYS.filter((m) => !enabled.includes(m)).flatMap((m) => MODULES[m].paths));
+  if (country && !EINVOICE_COUNTRIES.includes(country)) MODULES.einvoice.paths.forEach((x) => out.add(x));
+  // دولة بلا ضريبة قيمة مضافة (الكويت وقطر مثلاً) لا تحتاج صفحة الضرائب
+  if (country && findTaxCountry(country)?.hasVat === false) out.add('/taxes');
+  return out;
+};
+
+/** هل الرابط (مع ?query) يشير لصفحة مخفية */
+export const isHiddenLink = (to: string | undefined, hidden?: Set<string>) => !!to && !!hidden?.has(to.split('?')[0]);

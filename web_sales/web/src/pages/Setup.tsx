@@ -139,7 +139,7 @@ const Setup: React.FC = () => {
     setDone(null);
     try {
       const res = await applySetup({
-        profile: draft,
+        profile: { ...draft, modulesVersion: 2 },
         rows: chosen,
         mainCurrency: canChangeCurrency && applyCurrency ? country!.currency : undefined,
       });
