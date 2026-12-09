@@ -9,6 +9,7 @@ import {
   Period,
   inPeriod,
   periodText,
+  profitAndLoss,
   sortByDate,
   totalsOf,
 } from './ledger';
@@ -107,36 +108,111 @@ const roleMovements = (role: string, title: string): ReportDef['build'] => (c) =
   };
 };
 
+
+export interface BsRow {
+  name: string;
+  value: number;
+}
+
+export interface BalanceSheet {
+  assets: BsRow[];
+  liabilities: BsRow[];
+  equity: BsRow[];
+  totalAssets: number;
+  totalLiabilities: number;
+  totalEquity: number;
+  /** الأصول − (الخصوم + حقوق الملكية): صفر في الدفاتر المتوازنة */
+  difference: number;
+  /** صافي الربح التراكمي غير المُقفل (الإيرادات − المصروفات) */
+  profit: number;
+}
+
+/**
+ * الميزانية العمومية حتى نهاية الفترة:
+ * - الأصول بأرصدتها المدينة، والخصوم وحقوق الملكية بأرصدتها الدائنة (موجبة).
+ * - صافي ربح الإيرادات والمصروفات غير المُقفل يُضاف إلى حقوق الملكية.
+ * - الحسابات بلا تصنيف (زبائن وموردون من الهاتف...) تُوزَّع حسب رصيدها:
+ *   المدين ذمم مدينة (أصول)، والدائن ذمم دائنة (خصوم).
+ */
+export const balanceSheet = (c: Pick<ReportContext, 'accounts' | 'opsByAccount' | 'period'>): BalanceSheet => {
+  const out: BalanceSheet = {
+    assets: [],
+    liabilities: [],
+    equity: [],
+    totalAssets: 0,
+    totalLiabilities: 0,
+    totalEquity: 0,
+    difference: 0,
+    profit: 0,
+  };
+  let receivables = 0;
+  let payables = 0;
+  for (const a of c.accounts) {
+    const b = sum(upTo(c.opsByAccount[a.id] || [], c.period));
+    if (Math.abs(b) < 1e-9) continue;
+    switch (a.category) {
+      case 'asset':
+        out.assets.push({ name: label(a), value: b });
+        break;
+      case 'liability':
+        out.liabilities.push({ name: label(a), value: -b });
+        break;
+      case 'equity':
+        out.equity.push({ name: label(a), value: -b });
+        break;
+      case 'revenue':
+      case 'expense':
+        out.profit -= b;
+        break;
+      default:
+        if (b > 0) receivables += b;
+        else payables -= b;
+    }
+  }
+  if (receivables) out.assets.push({ name: 'ذمم مدينة (حسابات بلا تصنيف)', value: receivables });
+  if (payables) out.liabilities.push({ name: 'ذمم دائنة (حسابات بلا تصنيف)', value: payables });
+  if (Math.abs(out.profit) >= 1e-9) {
+    out.equity.push({ name: out.profit >= 0 ? 'صافي ربح الفترة (غير مُقفل)' : 'صافي خسارة الفترة (غير مُقفلة)', value: out.profit });
+  }
+  const tot = (rows: BsRow[]) => rows.reduce((s, r) => s + r.value, 0);
+  out.totalAssets = tot(out.assets);
+  out.totalLiabilities = tot(out.liabilities);
+  out.totalEquity = tot(out.equity);
+  out.difference = out.totalAssets - (out.totalLiabilities + out.totalEquity);
+  return out;
+};
+
 export const REPORTS: ReportDef[] = [
   /* ───── المحاسبة ───── */
   {
     id: 'income-expense',
     group: 'المحاسبة',
     title: 'الإيرادات والمصروفات',
-    description: 'مجموع التحصيل (القيود الموجبة) والمصروفات (السالبة) والصافي شهرياً',
+    description: 'صافي حسابات الإيرادات وحسابات المصروفات والربح شهرياً (التحصيل من الزبائن والدفع للموردين ليس إيراداً ولا مصروفاً)',
     usesPeriod: true,
     build: (c) => {
       const ops = c.operations.filter((o) => inPeriod(o.date, c.period));
-      const t = totalsOf(ops);
+      const t = profitAndLoss(ops, c.accountsById);
       const months: Record<string, Operation[]> = {};
       ops.forEach((o) => (months[o.date.slice(0, 7)] ??= []).push(o));
       return {
         title: 'الإيرادات والمصروفات',
         subtitle: `${periodText(c.period)} · ${c.mainCurrency}`,
         summary: [
-          ['مجموع التحصيل', formatNumber(t.collected)],
-          ['مجموع المصروفات', formatNumber(t.spent)],
-          [t.net >= 0 ? 'صافي الإيراد' : 'صافي الخسارة', formatNumber(Math.abs(t.net))],
+          ['الإيرادات', formatNumber(t.revenue)],
+          ['المصروفات', formatNumber(t.expense)],
+          [t.net >= 0 ? 'صافي الربح' : 'صافي الخسارة', formatNumber(Math.abs(t.net))],
         ],
-        columns: ['الشهر', 'عدد القيود', 'التحصيل', 'المصروفات', 'الصافي', 'النتيجة'],
-        numericColumns: [1, 2, 3, 4],
+        columns: ['الشهر', 'الإيرادات', 'المصروفات', 'الصافي', 'النتيجة'],
+        numericColumns: [1, 2, 3],
         rows: Object.keys(months)
           .sort()
           .map((m) => {
-            const x = totalsOf(months[m]);
-            return [m, String(x.count), x.collected, x.spent, x.net, x.net >= 0 ? 'إيراد' : 'خسارة'];
-          }),
-        footer: [['الإجمالي', String(t.count), t.collected, t.spent, t.net, t.net >= 0 ? 'صافي إيراد' : 'صافي خسارة']],
+            const x = profitAndLoss(months[m], c.accountsById);
+            return [m, x.revenue, x.expense, x.net, x.net >= 0 ? 'ربح' : 'خسارة'];
+          })
+          .filter((r) => r[1] || r[2]),
+        footer: [['الإجمالي', t.revenue, t.expense, t.net, t.net >= 0 ? 'صافي ربح' : 'صافي خسارة']],
       };
     },
   },
@@ -175,8 +251,9 @@ export const REPORTS: ReportDef[] = [
       const all = balancesInPeriod(c);
       const rev = all.filter((r) => r.a.category === 'revenue');
       const exp = all.filter((r) => r.a.category === 'expense');
-      const tr = rev.reduce((s, r) => s + Math.abs(r.balance), 0);
-      const te = exp.reduce((s, r) => s + Math.abs(r.balance), 0);
+      // الإيراد طبيعته دائنة (رصيده بالسالب في نموذج لنا/لهم) والمصروف مدين
+      const tr = rev.reduce((s, r) => s - r.balance, 0);
+      const te = exp.reduce((s, r) => s + r.balance, 0);
       return {
         title: 'قائمة الدخل',
         subtitle: `${periodText(c.period)} · ${c.mainCurrency}`,
@@ -191,12 +268,12 @@ export const REPORTS: ReportDef[] = [
         sections: [
           {
             heading: 'الإيرادات',
-            rows: rev.map((r) => [label(r.a), 'إيرادات', Math.abs(r.balance), '']),
+            rows: rev.filter((r) => r.count).map((r) => [label(r.a), 'إيرادات', -r.balance, '']),
             footer: [['إجمالي الإيرادات', '', tr, '']],
           },
           {
             heading: 'المصروفات',
-            rows: exp.map((r) => [label(r.a), 'مصروفات', '', Math.abs(r.balance)]),
+            rows: exp.filter((r) => r.count).map((r) => [label(r.a), 'مصروفات', '', r.balance]),
             footer: [
               ['إجمالي المصروفات', '', '', te],
               [tr - te >= 0 ? 'صافي الربح' : 'صافي الخسارة', '', tr - te >= 0 ? tr - te : '', tr - te < 0 ? te - tr : ''],
@@ -210,34 +287,36 @@ export const REPORTS: ReportDef[] = [
     id: 'balance-sheet',
     group: 'المحاسبة',
     title: 'الميزانية العمومية',
-    description: 'الأصول والخصوم وحقوق الملكية حتى نهاية الفترة',
+    description: 'الأصول = الخصوم + حقوق الملكية (ومنها صافي ربح الفترة غير المُقفل) حتى نهاية الفترة',
     usesPeriod: true,
     build: (c) => {
-      const bal = (cat: string) =>
-        c.accounts.filter((a) => a.category === cat).map((a) => ({ a, b: sum(upTo(c.opsByAccount[a.id] || [], c.period)) }));
-      const groups: Array<[string, ReturnType<typeof bal>]> = [
-        ['الأصول', bal('asset')],
-        ['الخصوم', bal('liability')],
-        ['حقوق الملكية', bal('equity')],
+      const t = balanceSheet(c);
+      const rowsOf = (rows: BsRow[], name: string) => rows.map((r) => [name, r.name, r.value]);
+      const sections = [
+        { heading: 'الأصول', rows: rowsOf(t.assets, 'الأصول'), footer: [['', 'إجمالي الأصول', t.totalAssets]] },
+        { heading: 'الخصوم', rows: rowsOf(t.liabilities, 'الخصوم'), footer: [['', 'إجمالي الخصوم', t.totalLiabilities]] },
+        {
+          heading: 'حقوق الملكية',
+          rows: rowsOf(t.equity, 'حقوق الملكية'),
+          footer: [
+            ['', 'إجمالي حقوق الملكية', t.totalEquity],
+            ['', 'إجمالي الخصوم وحقوق الملكية', t.totalLiabilities + t.totalEquity],
+          ],
+        },
       ];
-      const t = groups.map(([, rows]) => rows.reduce((s, r) => s + r.b, 0));
       return {
         title: 'الميزانية العمومية',
         subtitle: `حتى ${c.period.to || 'اليوم'} · ${c.mainCurrency}`,
         summary: [
-          ['الأصول', formatNumber(t[0])],
-          ['الخصوم', formatNumber(t[1])],
-          ['حقوق الملكية', formatNumber(t[2])],
-          ['الفرق', formatNumber(t[0] - (t[1] + t[2]))],
+          ['الأصول', formatNumber(t.totalAssets)],
+          ['الخصوم', formatNumber(t.totalLiabilities)],
+          ['حقوق الملكية', formatNumber(t.totalEquity)],
+          [Math.abs(t.difference) < 0.005 ? 'متوازنة ✓' : 'الفرق', formatNumber(t.difference)],
         ],
         columns: ['الفئة', 'الحساب', 'الرصيد'],
         numericColumns: [2],
         rows: [],
-        sections: groups.map(([name, rows], i) => ({
-          heading: name,
-          rows: rows.map((r) => [name, label(r.a), r.b]),
-          footer: [['', `إجمالي ${name}`, t[i]]],
-        })),
+        sections,
       };
     },
   },

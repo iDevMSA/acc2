@@ -28,6 +28,11 @@ export interface ErpSettings {
   purchasesAccountId?: string;
   cogsAccountId?: string;
   vatAccountId?: string;
+  /** "زبون نقدي" لفواتير البيع بلا زبون محدد (يُنشأ تلقائياً) */
+  cashCustomerAccountId?: string;
+  /** حسابات ترحيل مبيعات نقطة البيع: النقدية، والبنك (الشبكة والتحويل) */
+  posCashAccountId?: string;
+  posBankAccountId?: string;
   /** نسبة الضريبة المضافة الافتراضية في الفواتير */
   defaultVatPct?: number;
   /** حساب مصروف الرواتب العام وحساب الاستقطاعات */

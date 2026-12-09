@@ -253,3 +253,29 @@ export const isValidGtin = (code: string) => {
   const sum = digits.reverse().reduce((t, d, i) => t + d * (i % 2 === 0 ? 3 : 1), 0);
   return (10 - (sum % 10)) % 10 === check;
 };
+
+/** مبيعات جلسة لترحيلها إلى القيود: من فواتير الصندوق بين فتح الجلسة وإغلاقها */
+export const sessionSales = (
+  session: Pick<PosSession, 'registerId' | 'openedAt' | 'closedAt'> & { running?: any },
+  invoices: Array<Pick<PosInvoiceJson, 'cashRegisterId' | 'createdAt' | 'items' | 'discount' | 'paymentMethod'> & { status?: string }>,
+) => {
+  const end = session.closedAt || '9999';
+  const mine = invoices.filter(
+    (i) => i.cashRegisterId === session.registerId && i.createdAt >= session.openedAt && i.createdAt <= end && i.status !== 'cancelled',
+  );
+  if (!mine.length) {
+    // احتياط: مجاميع الجلسة المحفوظة (بلا تفصيل الضريبة)
+    const r = session.running || {};
+    return { count: Number(r.count) || 0, cash: Number(r.cash) || 0, nonCash: (Number(r.card) || 0) + (Number(r.transfer) || 0), vat: 0 };
+  }
+  let cash = 0;
+  let nonCash = 0;
+  let vat = 0;
+  for (const i of mine) {
+    const t = cartTotals(i.items || [], i.discount || 0);
+    if (i.paymentMethod === 'cash') cash += t.rounded;
+    else nonCash += t.rounded;
+    vat += t.vat;
+  }
+  return { count: mine.length, cash, nonCash, vat: Math.round(vat * 100) / 100 };
+};

@@ -103,7 +103,7 @@ export const webAccessOf = (
 export const accountLimitError = (access: WebAccess, currentCount: number, adding = 1) =>
   access.unlimited || currentCount + adding <= FREE_MAX_ACCOUNTS
     ? null
-    : `وصلت للحد الأقصى في الخطة المجانية (${FREE_MAX_ACCOUNTS} حساب) — اشترك في المتصفح لإضافة المزيد`;
+    : `وصلت للحد الأقصى في الخطة المجانية (${FREE_MAX_ACCOUNTS} زبون ومورد؛ حسابات دليل الحسابات غير محسوبة) — اشترك في المتصفح لإضافة المزيد`;
 
 export const operationLimitError = (access: WebAccess, currentCount: number, adding = 1) =>
   access.unlimited || currentCount + adding <= FREE_MAX_OPERATIONS

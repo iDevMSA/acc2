@@ -175,7 +175,9 @@ export const TradeDocModal: React.FC<{
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!party) return setErr(side === 'sale' ? 'اختر الزبون' : 'اختر المورد');
+    // فاتورة البيع بلا زبون تُسجَّل على "زبون نقدي" تلقائياً
+    const walkIn = isInvoice && mode.kind === 'sale';
+    if (!party && !walkIn) return setErr(side === 'sale' ? 'اختر الزبون' : 'اختر المورد');
     if (!(r > 0)) return setErr('سعر الصرف غير صالح');
     setBusy(true);
     try {
@@ -249,8 +251,18 @@ export const TradeDocModal: React.FC<{
     >
       <form id="trade-form" onSubmit={submit} className="space-y-5">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label={side === 'sale' ? 'الزبون' : 'المورد'} className="lg:col-span-2">
-            <SearchSelect value={partyId} onChange={setPartyId} options={options} placeholder="اختر الحساب" />
+          <Field
+            label={side === 'sale' ? 'الزبون' : 'المورد'}
+            className="lg:col-span-2"
+            hint={isInvoice && mode.kind === 'sale' && !partyId ? 'اتركه فارغاً لبيع نقدي على "زبون نقدي"' : undefined}
+          >
+            <SearchSelect
+              value={partyId}
+              onChange={setPartyId}
+              options={options}
+              allowEmpty={isInvoice && mode.kind === 'sale'}
+              placeholder={isInvoice && mode.kind === 'sale' ? 'زبون نقدي' : 'اختر الحساب'}
+            />
           </Field>
           <Field label="التاريخ">
             <Input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} className="num" />

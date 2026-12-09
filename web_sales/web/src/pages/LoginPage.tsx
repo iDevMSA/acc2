@@ -207,7 +207,7 @@ const SignupForm: React.FC<{ onError: (m: string) => void }> = ({ onError }) => 
       />
 
       <p className="text-xs text-ink-subtle">
-        تبدأ بالحساب المجاني ({FREE_MAX_ACCOUNTS} حساباً و{FREE_MAX_OPERATIONS} قيد)، ويعمل نفس الحساب في تطبيق الهاتف.
+        تبدأ بالحساب المجاني ({FREE_MAX_ACCOUNTS} زبوناً ومورداً مع دليل حسابات كامل، و{FREE_MAX_OPERATIONS} قيد)، ويعمل نفس الحساب في تطبيق الهاتف.
       </p>
 
       <Button type="submit" size="lg" disabled={loading} className="w-full">

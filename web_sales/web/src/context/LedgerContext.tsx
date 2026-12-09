@@ -8,6 +8,7 @@ import { playSound, soundOfWrite } from '../lib/sounds';
 import { useApp } from './AppContext';
 import { ImportRow } from '../lib/importer';
 import { accountLimitError, operationLimitError } from '../lib/subscription';
+import { countsTowardFreeLimit } from '../lib/ledger';
 import { BusinessProfile, parseProfile } from '../lib/localization';
 import { ChartPlanRow } from '../lib/coaTemplates';
 import {
@@ -90,6 +91,28 @@ export interface OpDraft {
 
 type Updates = Record<string, unknown>;
 
+export interface PosSessionPosting {
+  sessionId: string;
+  /** وصف الجلسة في البيان: الصندوق والكاشير والتاريخ */
+  label: string;
+  /** تاريخ إغلاق الجلسة (ISO) */
+  date: string;
+  currency: string;
+  /** المقبوض نقداً */
+  cash: number;
+  /** المقبوض بالشبكة والتحويل */
+  nonCash: number;
+  /** ضريبة القيمة المضافة ضمن المبيعات */
+  vat: number;
+}
+
+export interface PosPosting {
+  opIds: string[];
+  total: number;
+  vat: number;
+  postedAt: string;
+}
+
 interface LedgerContextType {
   ready: boolean;
   accounts: Account[];
@@ -109,6 +132,8 @@ interface LedgerContextType {
   settings: ErpSettings;
   accountMeta: Record<string, AccountMeta>;
   roleOf: (accountId: string) => string;
+  /** عدد الحسابات المحسوبة في حد الخطة المجانية (الزبائن والموردون والحسابات العامة) */
+  limitedCount: number;
   phoneCashboxes: Cashbox[];
   cashboxes: Cashbox[];
   vouchers: Voucher[];
@@ -125,7 +150,7 @@ interface LedgerContextType {
   clearError: () => void;
 
   // الحسابات والقيود (تتزامن مع الهاتف)
-  saveAccount: (a: Partial<Account> & { name: string }, role?: string) => Promise<string>;
+  saveAccount: (a: Partial<Account> & { name: string; system?: boolean }, role?: string) => Promise<string>;
   deleteAccount: (id: string) => Promise<void>;
   /** يبني القيود ويرجعها مع مسارات الكتابة دون حفظ — لتجميعها في كتابة ذرّية واحدة */
   buildOps: (drafts: OpDraft[]) => { ops: Operation[]; updates: Updates };
@@ -162,6 +187,10 @@ interface LedgerContextType {
   // المستندات التجارية والإدارية (الويب فقط، وأثرها المالي قيود عادية)
   saveAccountMeta: (accountId: string, meta: Partial<AccountExtra>) => Promise<void>;
   createInvoice: (inv: InvoiceInput) => Promise<string>;
+  /** جلسات نقطة البيع المرحّلة إلى القيود: sessionId → سجل الترحيل */
+  posPostings: Record<string, PosPosting>;
+  /** يرحّل مبيعات جلسة نقطة بيع مغلقة إلى القيود بقيد واحد متوازن */
+  postPosSession: (s: PosSessionPosting) => Promise<void>;
   deleteInvoice: (id: string) => Promise<void>;
   saveQuote: (q: QuoteInput & { id?: string }) => Promise<string>;
   setQuoteStatus: (id: string, status: QuoteStatus, invoiceId?: string | null) => Promise<void>;
@@ -397,6 +426,13 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [accountMeta, accountsById],
   );
 
+  // الحسابات التي يحسبها حد الخطة المجانية: الزبائن والموردون والحسابات العامة فقط،
+  // لا حسابات دليل الحسابات ولا ما تنشئه المنصة تلقائياً
+  const limitedCount = useMemo(
+    () => accounts.filter((a) => countsTowardFreeLimit(a, roleOf(a.id), accountMeta[a.id]?.system)).length,
+    [accounts, roleOf, accountMeta],
+  );
+
   // الحسابات المضافة في نفس الجلسة قبل أن يصل تحديث Firebase — لتفادي تكرار الترقيم
   const pendingIds = useRef<Set<string>>(new Set());
 
@@ -494,10 +530,9 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const existing = a.id ? accountsById[a.id] : undefined;
       let id = a.id || '';
       if (!existing) {
-        const limit = accountLimitError(
-          webAccess,
-          new Set([...accounts.map((x) => x.id), ...Array.from(pendingIds.current)]).size,
-        );
+        const pending = Array.from(pendingIds.current).filter((pid) => !accountsById[pid]).length;
+        const counts = countsTowardFreeLimit({ category: a.category ?? 'other' }, role || 'general', a.system);
+        const limit = counts ? accountLimitError(webAccess, limitedCount + pending) : null;
         if (limit) throw new Error(limit);
         const taken = [...accounts, ...Array.from(pendingIds.current).map((pid) => ({ id: pid }) as Account)];
         id = nextAccountId(taken);
@@ -524,10 +559,11 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ? Object.fromEntries(Object.entries(accountToJson(full)).map(([k, v]) => [`accounts/${id}/${k}`, v]))
         : { [`accounts/${id}`]: accountToJson(full) };
       if (role) updates[`erp/accountMeta/${id}/role`] = role;
+      if (a.system && !existing) updates[`erp/accountMeta/${id}/system`] = true;
       await write(updates);
       return id;
     },
-    [accounts, accountsById, write, webAccess],
+    [accounts, accountsById, write, webAccess, limitedCount],
   );
 
   const deleteAccount = useCallback<LedgerContextType['deleteAccount']>(
@@ -582,7 +618,8 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (name, category, type = 'other', role) => {
       const found = accounts.find((a) => a.name.trim() === name.trim());
       if (found) return found.id;
-      return saveAccount({ name, category, type }, role);
+      // حسابات تنشئها المنصة تلقائياً (المبيعات، الضريبة، الشيكات...) فلا تُحسب في الحد المجاني
+      return saveAccount({ name, category, type, system: true }, role);
     },
     [accounts, saveAccount],
   );
@@ -735,7 +772,8 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       let added = 0;
       let updated = 0;
       const str = (v: unknown) => (v == null ? '' : String(v).trim());
-      const limit = accountLimitError(webAccess, accounts.length, rows.filter((r) => r.status === 'new').length);
+      // الزبائن والموردون المستوردون يُحسبون في حد الخطة المجانية
+      const limit = accountLimitError(webAccess, limitedCount, rows.filter((r) => r.status === 'new').length);
       if (limit) throw new Error(limit);
       for (const r of rows) {
         const v = r.values;
@@ -784,7 +822,7 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (Object.keys(updates).length) await write(updates);
       return { added, updated };
     },
-    [accounts, accountsById, mainCurrency, buildOps, write, webAccess],
+    [accounts, accountsById, mainCurrency, buildOps, write, webAccess, limitedCount],
   );
 
   const importItems = useCallback<LedgerContextType['importItems']>(
@@ -951,13 +989,58 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [settings, accountsById, ensureAccount, write],
   );
 
+  const posPostings: Record<string, PosPosting> = useMemo(() => erp.posPostings || {}, [erp.posPostings]);
+
+  const postPosSession = useCallback<LedgerContextType['postPosSession']>(
+    async (p) => {
+      if (posPostings[p.sessionId]) throw new Error('هذه الجلسة مرحّلة بالفعل');
+      if (p.currency && p.currency !== mainCurrency) {
+        throw new Error(`عملة نقطة البيع (${p.currency}) تختلف عن العملة الرئيسية (${mainCurrency}) — وحّدهما من الإعدادات قبل الترحيل`);
+      }
+      const total = r2(p.cash + p.nonCash);
+      if (!(total > 0)) throw new Error('لا مبيعات في هذه الجلسة');
+      const vat = r2(Math.min(Math.max(p.vat, 0), total));
+      const statement = `مبيعات نقطة البيع — ${p.label}`;
+      const cashId = p.cash ? await settingAccount('posCashAccountId', 'صندوق نقطة البيع', 'asset') : '';
+      const bankId = p.nonCash ? await settingAccount('posBankAccountId', 'البنك — مقبوضات الشبكة والتحويل', 'asset') : '';
+      const salesId = await settingAccount('salesAccountId', 'المبيعات', 'revenue');
+      const vatId = vat ? await settingAccount('vatAccountId', 'ضريبة القيمة المضافة', 'liability') : '';
+      const d = (accountId: string, amount: number, st = statement): OpDraft => ({
+        accountId,
+        amount: r2(amount),
+        currency: mainCurrency,
+        exchangeRate: 1,
+        statement: st,
+        date: p.date,
+      });
+      // مدين: النقدية والبنك — دائن: المبيعات (بدون الضريبة) والضريبة المستحقة
+      const drafts = [
+        ...(p.cash ? [d(cashId, p.cash, `${statement} (نقداً)`)] : []),
+        ...(p.nonCash ? [d(bankId, p.nonCash, `${statement} (شبكة وتحويل)`)] : []),
+        d(salesId, -(total - vat)),
+        ...(vat ? [d(vatId, -vat, `ضريبة ${statement}`)] : []),
+      ];
+      const { ops, updates } = buildOps(drafts);
+      updates[`erp/posPostings/${p.sessionId}`] = { opIds: ops.map((o) => o.id), total, vat, postedAt: localIso() };
+      await write(updates);
+    },
+    [posPostings, mainCurrency, settingAccount, buildOps, write],
+  );
+
   const createInvoice = useCallback<LedgerContextType['createInvoice']>(
-    async (inv) => {
-      const party = accountsById[inv.partyId];
-      if (!party) throw new Error('اختر الزبون أو المورد');
+    async (input) => {
+      let inv = input;
       const lines = inv.lines.filter((l) => (l.itemId || l.accountId) && Number(l.qty) > 0);
       if (!lines.length) throw new Error('أضف بنداً واحداً على الأقل');
       if (lines.some((l) => !l.itemId && !accountsById[l.accountId || ''])) throw new Error('اختر حساباً لكل بند خدمة');
+      // فاتورة بيع بلا زبون = بيع نقدي على "زبون نقدي" ينشأ تلقائياً ولا يُحسب في حد الخطة المجانية
+      let party: Account | undefined = accountsById[inv.partyId];
+      if (!party && inv.kind === 'sale') {
+        const cashId = await settingAccount('cashCustomerAccountId', 'زبون نقدي', 'asset');
+        inv = { ...inv, partyId: cashId };
+        party = accountsById[cashId] || ({ id: cashId, name: 'زبون نقدي' } as Account);
+      }
+      if (!party) throw new Error('اختر الزبون أو المورد');
       const side = sideOf(inv.kind);
       const isIn = stockInOf(inv.kind);
       // إشارة الطرف: البيع ومرتجع الشراء = لنا عليه، الشراء ومرتجع البيع = له علينا
@@ -1273,7 +1356,12 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const applySetup = useCallback<LedgerContextType['applySetup']>(
     async ({ profile: p, rows, mainCurrency: newCurrency }) => {
       const fresh = rows.filter((r) => !r.existing);
-      const limit = accountLimitError(webAccess, accounts.length, fresh.length);
+      // حسابات القالب بتصنيفات دليل الحسابات لا تُحسب في حد الخطة المجانية
+      const limit = accountLimitError(
+        webAccess,
+        limitedCount,
+        fresh.filter((r) => countsTowardFreeLimit(r.tpl, 'general')).length,
+      );
       if (limit) throw new Error(limit);
       const updates: Updates = {};
       const taken: Account[] = [...accounts];
@@ -1327,7 +1415,7 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await write(updates);
       return { created, linked: linkedSettings.size };
     },
-    [accounts, accountsById, accountMeta, settings, mainCurrency, operations.length, webAccess, write],
+    [accounts, accountsById, accountMeta, settings, mainCurrency, operations.length, webAccess, write, limitedCount],
   );
 
   /* ───────── الموازنة والارتباطات ───────── */
@@ -1543,6 +1631,7 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     settings,
     accountMeta,
     roleOf,
+    limitedCount,
     phoneCashboxes,
     cashboxes,
     vouchers,
@@ -1583,6 +1672,8 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     deleteCheque,
     saveAccountMeta,
     createInvoice,
+    posPostings,
+    postPosSession,
     deleteInvoice,
     saveQuote,
     setQuoteStatus,
