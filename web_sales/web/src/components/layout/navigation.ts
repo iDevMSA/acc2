@@ -84,10 +84,13 @@ export const NAV_GROUPS: NavGroup[] = [
 
 const ALL = NAV_GROUPS.flatMap((g) => g.items);
 
-/** الأقسام التي يراها عضو الفريق حسب صلاحياته (null = المالك: كل شيء) */
-export const visibleGroups = (member: TeamMember | null): NavGroup[] =>
-  member
-    ? NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => canOpen(member, i.path)) })).filter((g) => g.items.length)
+/** الأقسام التي يراها عضو الفريق حسب صلاحياته (null = المالك: كل شيء)، بلا صفحات الوحدات التي أطفأها إعداد النشاط */
+export const visibleGroups = (member: TeamMember | null, hidden?: Set<string>): NavGroup[] =>
+  member || hidden?.size
+    ? NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((i) => (!member || canOpen(member, i.path)) && !hidden?.has(i.path)),
+      })).filter((g) => g.items.length)
     : NAV_GROUPS;
 
 /** أطول مسار يطابق بداية الرابط (حتى تُعلَّم "الحسابات" في صفحة حساب محدد) */
