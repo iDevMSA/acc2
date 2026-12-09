@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { UserError } from '../src/core';
-import { closeSession, decideApproval, expectedCash, pendingDelta, PosDb, postSession, processReturn, processSale } from '../src/pos';
+import { closeSession, decideApproval, expectedCash, pendingDelta, PosDb, postSession, parseCashCount, processReturn, processSale, reviewSession } from '../src/pos';
 
 // قاعدة في الذاكرة تفهم الزيادة الذرّية والمعاملات
 const INC = Symbol('inc');
@@ -71,7 +71,9 @@ describe('البيع من الطابور', () => {
     expect(JSON.stringify(inv)).not.toContain('cost');
     expect(db.data.sales[O].products.p1.quantity).toBe(48);
     expect(db.data.sales[O].posCosts.q1.total).toBe(24); // itemCosts يتقدّم على costPrice
-    expect(db.data.sales[O].posSessions.S1.running).toMatchObject({ count: 1, cash: 46, total: 46, vat: 6, cost: 24 });
+    expect(db.data.sales[O].posSessions.S1.running).toEqual({ count: 1, cash: 46, total: 46, vat: 6, discount: 0 });
+    // التكلفة خارج الجلسة التي يقرؤها الكاشير
+    expect(db.data.sales[O].posSessionCosts.S1.cost).toBe(24);
     expect(db.data.sales[O].invoiceSequence).toBe(1);
     expect(db.data.sales[O].posQueue.q1).toMatchObject({ status: 'done', number: inv.number });
   });
@@ -137,6 +139,7 @@ describe('الإغلاق والترحيل', () => {
     expect(Math.abs(ops.reduce((a, o) => a + o.amount, 0))).toBeLessThan(0.001);
     const byStatement = (s: string) => ops.find((o) => o.statement.startsWith(s))?.amount;
     expect(byStatement('مقبوضات نقطة البيع نقداً')).toBe(40); // 46 − 6 عجز
+    expect(ops.every((o) => o.branchId === 'b1' && o.cashRegisterId === 'R1' && o.posSessionId === 'S1')).toBe(true);
     expect(byStatement('مقبوضات الشبكة')).toBe(10);
     expect(byStatement('مبيعات نقطة البيع')).toBe(-50);
     expect(byStatement('ضريبة')).toBe(-6);
@@ -161,6 +164,31 @@ describe('الإغلاق والترحيل', () => {
     expect(r.posting.ok).toBe(false);
     expect(db.data.sales[O].posSessions.S1.postError).toContain('عملة');
     expect(db.data.users[O].operations).toBeUndefined();
+  });
+});
+
+describe('عدّ الفئات ومراجعة المشرف', () => {
+  it('المعدود = مجموع الفئات ويُحفظ العدّ، والعدّ الفاسد مرفوض', async () => {
+    expect(parseCashCount({ '100': 1, '0.5': 3, '10': 0 })).toEqual({ count: { '100': 1, '0_5': 3 }, total: 101.5 });
+    expect(() => parseCashCount({ '-5': 1 })).toThrow(UserError);
+    expect(() => parseCashCount({ '10': 1.5 })).toThrow(UserError);
+    const db = memDb(seed());
+    await processSale(db, O, 'q1', 'C1', sale());
+    // المتوقع 146؛ countedCash يُتجاهل عند إرسال الفئات
+    const r = await closeSession(db, 'C1', { ownerUid: O, sessionId: 'S1', countedCash: 999, cashCount: { '100': 1, '20': 2, '5': 1 } });
+    expect(r.totals.overShort).toBe(-1);
+    expect(db.data.sales[O].posSessions.S1.countedCash).toBe(145);
+    expect(db.data.sales[O].posSessions.S1.cashCount).toEqual({ '100': 1, '20': 2, '5': 1 });
+  });
+
+  it('مدير الفرع يراجع الجلسة المغلقة، والكاشير ومدير فرع آخر لا', async () => {
+    const db = memDb(seed());
+    await expect(reviewSession(db, 'M1', { ownerUid: O, sessionId: 'S1' })).rejects.toThrow('لم تُغلق');
+    await closeSession(db, 'C1', { ownerUid: O, sessionId: 'S1', countedCash: 100 });
+    await expect(reviewSession(db, 'C1', { ownerUid: O, sessionId: 'S1' })).rejects.toThrow(UserError);
+    await expect(reviewSession(db, 'M2', { ownerUid: O, sessionId: 'S1' })).rejects.toThrow('مدير الفرع');
+    await reviewSession(db, 'M1', { ownerUid: O, sessionId: 'S1', note: 'مطابق' }, 5);
+    expect(db.data.sales[O].posSessions.S1.review).toMatchObject({ byUid: 'M1', at: 5, note: 'مطابق' });
   });
 });
 

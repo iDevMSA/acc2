@@ -29,6 +29,11 @@ export interface SalesInvoice {
   bankName?: string | null;
   createdAt?: string;
   createdByName?: string | null;
+  createdByUid?: string;
+  branchId?: string;
+  cashRegisterId?: string;
+  /** ملاحظات الخادم: خصم فوق الحد، مبلغ المتصفح يخالف السعر، بيع متأخر */
+  flags?: { discountOverLimit?: number; clientTotal?: number; underpaid?: number; lateForSession?: string };
   /** حقل قديم: التطبيق لا يكتبه، لكن نحترمه إن وُجد */
   total?: number;
   date?: string;
@@ -65,18 +70,22 @@ export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
   transfer: 'تحويل',
 };
 
-export const useSalesInvoices = (uid: string | null) => {
+/** branchId: مدير الفرع يقرأ فواتير فرعه فقط (القواعد لا تسمح بغير هذا الاستعلام) */
+export const useSalesInvoices = (uid: string | null, branchId?: string | null) => {
   const [invoices, setInvoices] = useState<SalesInvoice[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!uid) return;
-    return watchValue(`sales/${uid}/invoices`, (value) => {
+    const done = (value: any) => {
       const data = value || {};
       setInvoices(Object.entries(data).map(([id, inv]: [string, any]) => ({ id, ...inv })));
       setLoading(false);
-    });
-  }, [uid]);
+    };
+    return branchId
+      ? watchValue(`sales/${uid}/invoices`, done, () => done(null), { child: 'branchId', equals: branchId })
+      : watchValue(`sales/${uid}/invoices`, done, () => done(null));
+  }, [uid, branchId]);
 
   return { invoices, loading };
 };

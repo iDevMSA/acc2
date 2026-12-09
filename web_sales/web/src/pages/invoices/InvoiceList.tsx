@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePos } from '../../context/PosContext';
 import { Badge, Button, Card, StatCard, cx } from '../../components/ui/primitives';
 import DataTable, { Column } from '../../components/ui/DataTable';
 import Drawer from '../../components/ui/Drawer';
@@ -40,6 +41,19 @@ const periodStart = (p: Period): number | null => {
 const invoiceTime = (inv: SalesInvoice) => toDate(inv.createdAt || inv.date)?.getTime() ?? 0;
 const statusOf = (inv: SalesInvoice): InvoiceStatus => inv.status ?? 'closed';
 const paymentOf = (inv: SalesInvoice): PaymentMethod => inv.paymentMethod ?? 'cash';
+
+/** ملاحظات الخادم على الفاتورة بالعربية */
+const flagText = (inv: SalesInvoice) => {
+  const f = inv.flags || {};
+  return [
+    f.discountOverLimit ? `خصم فوق الحد بلا موافقة (${formatNumber(f.discountOverLimit)} لم يُقبل)` : '',
+    f.clientTotal !== undefined ? `المتصفح حسب ${formatNumber(f.clientTotal)} والسعر الصحيح غيره` : '',
+    f.underpaid ? `المدفوع أقل من الإجمالي بـ ${formatNumber(f.underpaid)}` : '',
+    f.lateForSession ? 'وصل بعد إغلاق جلسته' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+};
 
 const csvCell = (v: unknown) => {
   const s = v === null || v === undefined ? '' : String(v);
@@ -89,8 +103,19 @@ const exportCsv = (rows: SalesInvoice[]) => {
 };
 
 const InvoiceList: React.FC = () => {
-  const { ownerUid, currency } = useApp();
-  const { invoices, loading } = useSalesInvoices(ownerUid);
+  const { ownerUid, currency, member } = useApp();
+  const { branches, registers } = usePos();
+  const { invoices, loading } = useSalesInvoices(ownerUid, member?.branchId);
+  const [branch, setBranch] = useState('all');
+  const [cashier, setCashier] = useState('all');
+  const [register, setRegister] = useState('all');
+  const [flaggedOnly, setFlaggedOnly] = useState(false);
+  // الكاشيرات من الفواتير نفسها (المعرّف يكتبه الخادم من رمز الدخول)
+  const cashiers = useMemo(() => {
+    const m = new Map<string, string>();
+    invoices.forEach((i) => i.createdByUid && m.set(i.createdByUid, i.createdByName || i.createdByUid));
+    return Array.from(m.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+  }, [invoices]);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<InvoiceStatus | 'all'>('all');
   const [payment, setPayment] = useState<PaymentMethod | 'all'>('all');
@@ -104,6 +129,10 @@ const InvoiceList: React.FC = () => {
     return invoices
       .filter((inv) => status === 'all' || statusOf(inv) === status)
       .filter((inv) => payment === 'all' || paymentOf(inv) === payment)
+      .filter((inv) => branch === 'all' || inv.branchId === branch || (!inv.branchId && registers.find((r) => r.id === inv.cashRegisterId)?.branchId === branch))
+      .filter((inv) => register === 'all' || inv.cashRegisterId === register)
+      .filter((inv) => cashier === 'all' || inv.createdByUid === cashier)
+      .filter((inv) => !flaggedOnly || !!inv.flags)
       .filter((inv) => from === null || invoiceTime(inv) >= from)
       .filter(
         (inv) =>
@@ -113,7 +142,7 @@ const InvoiceList: React.FC = () => {
           ),
       )
       .sort((a, b) => invoiceTime(b) - invoiceTime(a));
-  }, [invoices, query, status, payment, period]);
+  }, [invoices, query, status, payment, period, branch, register, cashier, flaggedOnly, registers]);
 
   const summary = useMemo(() => {
     const closed = filtered.filter((inv) => statusOf(inv) === 'closed');
@@ -128,7 +157,7 @@ const InvoiceList: React.FC = () => {
   }, [filtered]);
 
   const visible = filtered.slice(0, limit);
-  const filtersActive = query || status !== 'all' || payment !== 'all' || period !== 'all';
+  const filtersActive = query || status !== 'all' || payment !== 'all' || period !== 'all' || branch !== 'all' || register !== 'all' || cashier !== 'all' || flaggedOnly;
 
   const columns: Array<Column<SalesInvoice>> = [
     {
@@ -165,8 +194,24 @@ const InvoiceList: React.FC = () => {
     {
       key: 'cashier',
       header: 'الكاشير',
-      className: 'hidden xl:table-cell',
-      render: (inv) => <span className="text-ink-muted">{inv.createdByName || '—'}</span>,
+      className: 'hidden md:table-cell',
+      render: (inv) => (
+        <div className="min-w-0">
+          <p className="truncate text-ink-muted">{inv.createdByName || '—'}</p>
+          <p className="truncate text-xs text-ink-subtle">{registers.find((r) => r.id === inv.cashRegisterId)?.name || ''}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'flags',
+      header: '',
+      className: 'hidden lg:table-cell',
+      render: (inv) =>
+        inv.flags ? (
+          <span title={flagText(inv)}>
+            <Badge tone="danger">تنبيه</Badge>
+          </span>
+        ) : null,
     },
     {
       key: 'payment',
@@ -287,6 +332,42 @@ const InvoiceList: React.FC = () => {
               </option>
             ))}
           </select>
+          {!member?.branchId && branches.length > 1 && (
+            <select value={branch} onChange={(e) => setBranch(e.target.value)} className="field-input min-w-0 flex-1 py-2 sm:w-auto sm:flex-none" aria-label="الفرع">
+              <option value="all">كل الفروع</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {registers.length > 1 && (
+            <select value={register} onChange={(e) => setRegister(e.target.value)} className="field-input min-w-0 flex-1 py-2 sm:w-auto sm:flex-none" aria-label="الصندوق">
+              <option value="all">كل الصناديق</option>
+              {registers
+                .filter((r) => branch === 'all' || r.branchId === branch)
+                .map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+            </select>
+          )}
+          {cashiers.length > 0 && (
+            <select value={cashier} onChange={(e) => setCashier(e.target.value)} className="field-input min-w-0 flex-1 py-2 sm:w-auto sm:flex-none" aria-label="الكاشير">
+              <option value="all">كل الكاشيرات</option>
+              {cashiers.map(([uid, name]) => (
+                <option key={uid} value={uid}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
+          <label className="flex items-center gap-1.5 text-xs text-ink-muted">
+            <input type="checkbox" checked={flaggedOnly} onChange={(e) => setFlaggedOnly(e.target.checked)} />
+            فيها تنبيه
+          </label>
           <Button
             variant="secondary"
             icon="download"

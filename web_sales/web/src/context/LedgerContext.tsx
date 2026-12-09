@@ -1009,8 +1009,9 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const postPosSession = useCallback<LedgerContextType['postPosSession']>(
     async (p) => {
       if (posPostings[p.sessionId]) throw new Error('هذه الجلسة مرحّلة بالفعل');
-      if (p.currency && p.currency !== mainCurrency) {
-        throw new Error(`عملة نقطة البيع (${p.currency}) تختلف عن العملة الرئيسية (${mainCurrency}) — وحّدهما من الإعدادات قبل الترحيل`);
+      // المقارنة بعملة نقطة البيع المحفوظة فعلاً، لا بالافتراضي
+      if (salesCurrency && salesCurrency !== mainCurrency) {
+        throw new Error(`عملة نقطة البيع (${salesCurrency}) تختلف عن العملة الرئيسية (${mainCurrency}) — وحّدهما من الإعدادات قبل الترحيل`);
       }
       const total = r2(p.cash + p.nonCash);
       if (!(total > 0)) throw new Error('لا مبيعات في هذه الجلسة');
@@ -1039,7 +1040,7 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updates[`erp/posPostings/${p.sessionId}`] = { opIds: ops.map((o) => o.id), total, vat, postedAt: localIso() };
       await write(updates);
     },
-    [posPostings, mainCurrency, settingAccount, buildOps, write],
+    [posPostings, mainCurrency, salesCurrency, settingAccount, buildOps, write],
   );
 
   const createInvoice = useCallback<LedgerContextType['createInvoice']>(
@@ -1428,9 +1429,14 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updates['erp/settings/mainCurrencyUpdatedAt'] = Date.now();
       }
       await write(updates);
+      // عملة نقطة البيع تتبع العملة الرئيسية ما دامت لم تُضبط بغيرها (وإلا فشل ترحيل الجلسات لاحقاً)
+      const target = newCurrency || mainCurrency;
+      if (!salesCurrency || (newCurrency && salesCurrency === mainCurrency)) {
+        await update(ref(db, `sales/${uid}/settings`), { currency: target }).catch(() => undefined);
+      }
       return { created, linked: linkedSettings.size };
     },
-    [accounts, accountsById, accountMeta, settings, mainCurrency, operations.length, webAccess, write, limitedCount],
+    [accounts, accountsById, accountMeta, settings, mainCurrency, salesCurrency, uid, operations.length, webAccess, write, limitedCount],
   );
 
   /* ───────── الموازنة والارتباطات ───────── */

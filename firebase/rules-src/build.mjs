@@ -374,6 +374,7 @@ const rules = {
         },
         // يكتبها الخادم وحده ولا يقرؤها الموظف: تكلفة كل فاتورة، الكميات المرتجعة، الطلبات المعلّقة، الجلسة المفتوحة
         posCosts: {},
+        posSessionCosts: {},
         returnedQty: {},
         posQueuePending: {},
         registerOpenSession: {},

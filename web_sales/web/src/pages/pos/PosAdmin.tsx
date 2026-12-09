@@ -71,6 +71,7 @@ const PosAdmin: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') as Tab) || 'overview';
   const pos = usePos();
+  const { user, ownerUid } = useApp();
   const { branches, warehouses, registers, employees, products, sessions, links, productMeta, catalog, currency } = pos;
 
   const [branchM, setBranchM] = useState<{ open: boolean; v?: PosBranch | null }>({ open: false });
@@ -86,6 +87,19 @@ const PosAdmin: React.FC = () => {
   const [whFilter, setWhFilter] = useState('');
   const { posPostings, postPosSession } = useLedger();
   const [posting, setPosting] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  // مراجعة المشرف لجلسة مغلقة (يحفظها الخادم باسم المراجِع ووقته)
+  const review = async (s: PosSession) => {
+    setReviewing(s.id);
+    setActionErr(null);
+    try {
+      await pos.reviewSession(s.id);
+    } catch (e: any) {
+      setActionErr(e?.message || 'تعذّرت المراجعة');
+    } finally {
+      setReviewing(null);
+    }
+  };
 
   // ترحيل مبيعات جلسة مغلقة إلى القيود. الجلسة التي أغلقها الخادم يرحّلها الخادم (مع التكلفة والعجز)،
   // والجلسة القديمة المغلقة من المتصفح تُرحّل هنا كما كانت: نقدية/بنك مدين، مبيعات وضريبة دائن
@@ -284,6 +298,26 @@ const PosAdmin: React.FC = () => {
         const sv = (s as any).totals?.overShort;
         const diff = typeof sv === 'number' ? sv : s.countedCash - (s.openingCash || 0) - (((s as any).running?.cash as number) || 0);
         return <span className={Math.abs(diff) < 0.005 ? 'text-success-700' : diff < 0 ? 'text-danger-700' : 'text-info-700'}>{formatNumber(diff)}</span>;
+      },
+    },
+    {
+      key: 'rv',
+      header: 'المراجعة',
+      render: (s) => {
+        const rv = (s as any).review as { byName?: string; at?: number; note?: string } | undefined;
+        if (rv)
+          return (
+            <span title={[rv.byName, rv.at ? formatDate(new Date(rv.at).toISOString(), { dateStyle: 'short', timeStyle: 'short' }) : '', rv.note].filter(Boolean).join(' · ')}>
+              <Badge tone="success">روجعت</Badge>
+            </span>
+          );
+        if (!s.closedAt) return <span className="text-ink-faint">—</span>;
+        if (s.cashierUid === user?.uid && user?.uid !== ownerUid) return <span className="text-ink-faint">لغيرك</span>;
+        return (
+          <Button size="sm" variant="ghost" disabled={reviewing === s.id} onClick={() => review(s)}>
+            {reviewing === s.id ? 'جارٍ...' : 'تأكيد المراجعة'}
+          </Button>
+        );
       },
     },
     {

@@ -223,7 +223,8 @@ export const processSale = async (db: PosDb, ownerUid: string, queueId: string, 
       [`${S}/total`]: db.inc(t.rounded),
       [`${S}/vat`]: db.inc(r2(t.vat)),
       [`${S}/discount`]: db.inc(allowed),
-      [`${S}/cost`]: db.inc(r2(costTotal)),
+      // التكلفة في عقدة لا يقرؤها الكاشير (الجلسة يقرؤها صاحبها)
+      [`sales/${ownerUid}/posSessionCosts/${targetSession}/cost`]: db.inc(r2(costTotal)),
       [`${qPath}/status`]: 'done',
       [`${qPath}/invoiceId`]: queueId,
       [`${qPath}/number`]: number,
@@ -259,7 +260,30 @@ export interface CloseInput {
   sessionId?: unknown;
   countedCash?: unknown;
   note?: unknown;
+  /** عدّ الدرج بالفئات: { "100": 3, "0.5": 4 } — إن أُرسل فالمعدود = مجموعه */
+  cashCount?: unknown;
 }
+
+/** يتحقق من عدّ الفئات ويعيده مع مجموعه، أو null إن لم يُرسل */
+export const parseCashCount = (v: unknown): { count: Record<string, number>; total: number } | null => {
+  if (v == null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) throw new UserError('invalid-argument', 'عدّ الفئات غير صالح');
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length > 30) throw new UserError('invalid-argument', 'فئات أكثر من اللازم');
+  const count: Record<string, number> = {};
+  let total = 0;
+  for (const [k, c] of entries) {
+    const face = Number(k);
+    const n = Number(c);
+    if (!/^\d{1,6}(\.\d{1,3})?$/.test(k) || !(face > 0) || !Number.isInteger(n) || n < 0 || n > 1e6)
+      throw new UserError('invalid-argument', 'عدّ الفئات غير صالح');
+    if (!n) continue;
+    // مفاتيح RTDB لا تقبل النقطة
+    count[k.replace('.', '_')] = n;
+    total += face * n;
+  }
+  return { count, total: r2(total) };
+};
 
 /** المتوقع في الدرج = الافتتاحي + النقد المبيع − النقد المسترد. الفرق = المعدود − المتوقع (موجب زيادة، سالب عجز) */
 export const expectedCash = (s: any) => r2(num(s?.openingCash) + num(s?.running?.cash) - num(s?.running?.refundCash));
@@ -273,7 +297,8 @@ export const closeSession = async (db: PosDb, callerUid: string, input: CloseInp
   if (!s) throw new UserError('not-found', 'الجلسة غير موجودة');
   const reg = (await db.get(`sales/${ownerUid}/cashRegisters/${s.registerId}`)) || {};
   if (s.cashierUid !== callerUid && !manages(actor, reg.branchId)) throw new UserError('permission-denied', 'لا يغلق الجلسة إلا صاحبها أو مدير الفرع');
-  const counted = num(input.countedCash);
+  const cc = parseCashCount(input.cashCount);
+  const counted = cc ? cc.total : num(input.countedCash);
   if (!(counted >= 0) || counted > 1e10) throw new UserError('invalid-argument', 'أدخل النقدية المعدودة');
   // لا إغلاق وفي الطابور بيع لم يُعالج بعد لهذه الجلسة
   const pending = await db.get(`sales/${ownerUid}/posQueuePending/${sessionId}`);
@@ -293,7 +318,6 @@ export const closeSession = async (db: PosDb, callerUid: string, input: CloseInp
     total: num(r.total),
     vat: r2(num(r.vat)),
     discount: r2(num(r.discount)),
-    cost: r2(num(r.cost)),
     refundCount: num(r.refundCount),
     refundCash: r2(num(r.refundCash)),
     refundNonCash: r2(num(r.refundNonCash)),
@@ -305,6 +329,7 @@ export const closeSession = async (db: PosDb, callerUid: string, input: CloseInp
     [`${P}/closedAt`]: iso,
     [`${P}/countedCash`]: counted,
     [`${P}/note`]: str(input.note, 300),
+    [`${P}/cashCount`]: cc ? cc.count : null,
     [`${P}/totals`]: totals,
     [`${P}/closedByUid`]: callerUid,
     [`sales/${ownerUid}/cashRegisters/${s.registerId}/sessionOpen`]: false,
@@ -354,7 +379,8 @@ export const postSession = async (db: PosDb, ownerUid: string, sessionId: string
   const vatNet = r2(num(t.vat) - num(s.running?.refundVat));
   const salesNet = r2(num(t.total) - num(t.vat)); // المبيعات بلا ضريبة وبعد الخصم
   const returnsNet = r2(refunds - num(s.running?.refundVat));
-  const cost = r2(num(t.cost) - num(s.running?.refundCost));
+  const sc = (await db.get(`sales/${ownerUid}/posSessionCosts/${sessionId}`)) || {};
+  const cost = r2(num(sc.cost) - num(sc.refundCost));
   const overShort = r2(num(t.overShort));
   if (!(num(t.total) > 0) && !refunds && !overShort) {
     await db.update({ [`${U}/erp/posPostings/${sessionId}`]: { opIds: [], total: 0, postedAt: localIso(now), by: 'server', empty: true } });
@@ -441,6 +467,10 @@ export const postSession = async (db: PosDb, ownerUid: string, sessionId: string
       createdAt: new Date(now).toISOString(),
       createdByUid: 'server:pos',
       createdByName: 'نقطة البيع (ترحيل تلقائي)',
+      // بُعد الفرع والصندوق لتقارير الفروع (حقول إضافية يتجاهلها تطبيق الهاتف)
+      branchId: s.branchId || '',
+      cashRegisterId: s.registerId || '',
+      posSessionId: sessionId,
       updatedByName: '',
       updatedByUid: '',
     };
@@ -465,6 +495,23 @@ export const postSessionCall = async (db: PosDb, callerUid: string, input: { own
 };
 
 /* ───────── الموافقات ───────── */
+
+/** مراجعة المشرف لجلسة مغلقة: المالك أو مدير الفرع (وليس صاحب الجلسة) يعلّمها مراجَعة مع ملاحظة */
+export const reviewSession = async (db: PosDb, callerUid: string, input: { ownerUid?: unknown; sessionId?: unknown; note?: unknown }, now = Date.now()) => {
+  const ownerUid = str(input.ownerUid, 64);
+  const actor = await posActor(db, ownerUid, callerUid);
+  const sessionId = isId(input.sessionId) ? input.sessionId : '';
+  const P = `sales/${ownerUid}/posSessions/${sessionId}`;
+  const s = sessionId ? await db.get(P) : null;
+  if (!s) throw new UserError('not-found', 'الجلسة غير موجودة');
+  if (!s.closedAt) throw new UserError('failed-precondition', 'الجلسة لم تُغلق بعد');
+  const reg = (await db.get(`sales/${ownerUid}/cashRegisters/${s.registerId}`)) || {};
+  if (!manages(actor, reg.branchId || s.branchId)) throw new UserError('permission-denied', 'المراجعة للمالك أو مدير الفرع');
+  if (s.cashierUid === callerUid && callerUid !== ownerUid) throw new UserError('permission-denied', 'لا يراجع أحد جلسته');
+  const review = { byUid: callerUid, byName: actor.name, at: now, note: str(input.note, 300) };
+  await db.update({ [`${P}/review`]: review });
+  return review;
+};
 
 export const decideApproval = async (db: PosDb, callerUid: string, input: { ownerUid?: unknown; approvalId?: unknown; approve?: unknown; note?: unknown }, now = Date.now()) => {
   const ownerUid = str(input.ownerUid, 64);
@@ -592,7 +639,7 @@ export const processReturn = async (db: PosDb, callerUid: string, input: ReturnI
     [`${R}/refundCount`]: db.inc(1),
     [`${R}/${method === 'cash' ? 'refundCash' : 'refundNonCash'}`]: db.inc(amount),
     [`${R}/refundVat`]: db.inc(vat),
-    [`${R}/refundCost`]: db.inc(cost),
+    [`sales/${ownerUid}/posSessionCosts/${sessionId}/refundCost`]: db.inc(cost),
   };
   for (const [pid, q] of want) u[`sales/${ownerUid}/products/${pid}/quantity`] = db.inc(q);
   if (approvalId) {
