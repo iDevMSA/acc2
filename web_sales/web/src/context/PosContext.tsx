@@ -109,17 +109,22 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const rawRef = useRef<Record<string, any>>({});
   rawRef.current = raw;
 
+  // الكاشير لا يرى إلا سجله وجلساته (قواعد Firebase ترفض قراءة القائمة كاملة)
+  const selfUid = isCashier ? user?.uid || '' : '';
   useEffect(() => {
     if (!ownerUid) return;
     const nodes = ['branches', 'warehouses', 'products', 'cashRegisters', 'employees', 'invoiceSequence', 'posSessions', 'warehouseLinks', 'productMeta', 'barcodeCatalog'];
-    const subs = nodes.map((n) =>
-      watchValue(`sales/${ownerUid}/${n}`, (v) => {
+    const subs = nodes.map((n) => {
+      const done = (v: any) => {
         setRaw((r) => ({ ...r, [n]: v }));
         setLoaded((l) => (l.has(n) ? l : new Set(l).add(n)));
-      }),
-    );
+      };
+      if (selfUid && n === 'employees') return watchValue(`sales/${ownerUid}/employees/${selfUid}`, (v) => done(v ? { [selfUid]: v } : null));
+      if (selfUid && n === 'posSessions') return watchValue(`sales/${ownerUid}/posSessions`, done, undefined, { child: 'cashierUid', equals: selfUid });
+      return watchValue(`sales/${ownerUid}/${n}`, done);
+    });
     return () => subs.forEach((u) => u());
-  }, [ownerUid]);
+  }, [ownerUid, selfUid]);
 
   const branches = useMemo(() => list(raw.branches, parseBranch).sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [raw.branches]);
   const warehouses = useMemo(() => list(raw.warehouses, parseWarehouse), [raw.warehouses]);
@@ -303,8 +308,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [write],
   );
 
-  /** كما في الهاتف: يُحذف سجل الموظف فيفقد الوصول لواجهة البيع (حساب الدخول نفسه يبقى في Firebase Auth) */
-  const removeEmployee = useCallback<PosContextType['removeEmployee']>((uid) => write({ [`employees/${uid}`]: null }), [write]);
+  /** يُحذف سجل الموظف وربطه معاً فيفقد الوصول فوراً (حساب الدخول نفسه يبقى في Firebase Auth حتى المرحلة 1) */
+  const removeEmployee = useCallback<PosContextType['removeEmployee']>(
+    async (uid) => {
+      if (isCashier) throw new Error('ليس لديك صلاحية حذف الموظفين');
+      await update(ref(db), { [`sales/${ownerUid}/employees/${uid}`]: null, [`employeeOwnerMap/${uid}`]: null });
+      playSound('success');
+    },
+    [isCashier, ownerUid],
+  );
 
   /* ───────── المنتجات ───────── */
 

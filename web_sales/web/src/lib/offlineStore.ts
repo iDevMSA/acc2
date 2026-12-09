@@ -1,4 +1,4 @@
-import { ref, onValue } from 'firebase/database';
+import { ref, onValue, query, orderByChild, equalTo } from 'firebase/database';
 import { db } from '../config/firebase';
 
 // قراءة بيانات Firebase مع نسخة محلية دائمة (IndexedDB).
@@ -94,22 +94,31 @@ export const onLastSync = (listener: (t: number | null) => void) => {
 /**
  * مثل onValue لكن يبدأ فوراً بالنسخة المحلية إن وُجدت، ثم يتابع القيمة الحية ويحفظها.
  * cb تستقبل القيمة الخام (snapshot.val()) أو null.
+ * where: يقرأ فقط العناصر التي يساوي فيها الحقل القيمة (مثل جلسات الكاشير نفسه).
+ * قواعد Firebase تسمح للكاشير بهذا الاستعلام وحده، لا بقراءة القائمة كاملة.
  */
-export const watchValue = (path: string, cb: (value: any) => void, onError?: (e: Error) => void): (() => void) => {
+export const watchValue = (
+  path: string,
+  cb: (value: any) => void,
+  onError?: (e: Error) => void,
+  where?: { child: string; equals: string },
+): (() => void) => {
+  const cacheKey = where ? `${path}?${where.child}=${where.equals}` : path;
+  const source = where ? query(ref(db, path), orderByChild(where.child), equalTo(where.equals)) : ref(db, path);
   let live = false;
   let active = true;
 
-  readCache(path).then((cached) => {
+  readCache(cacheKey).then((cached) => {
     if (!active || live || !cached) return;
     cb(cached.value ?? null);
     markSynced(cached.savedAt);
   });
 
-  const unsubscribe = onValue(ref(db, path), (snapshot) => {
+  const unsubscribe = onValue(source, (snapshot) => {
     live = true;
     const value = snapshot.val();
     cb(value);
-    writeCache(path, value);
+    writeCache(cacheKey, value);
     markSynced(Date.now());
   }, (e) => onError?.(e));
 
