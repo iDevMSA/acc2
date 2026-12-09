@@ -166,3 +166,7 @@ FAIL الكاشير يضيف طلب بيع باسمه فقط ولا يكتب ن�
 FAIL مع "الخادم فقط": لا فاتورة ولا كمية ولا تسلسل ولا مجاميع جلسة من الكاشير — Expected request to fail, but it succeeded.
 FAIL لا تُفتح جلسة بمجاميع أو إغلاق مزوّر — Expected request to fail, but it succeeded.
 FAIL طلب موافقة: الكاشير يطلب باسمه معلّقاً ولا يوافق لنفسه — Expected request to fail, but it succeeded.
+
+## م3. تفويض إدارة الفريق
+FAIL المفوَّض يقرأ أعضاء منشأته ولا يكتب العضوية — Permission denied
+ok   غير المفوَّض والموقوف ومفوَّض منشأة أخرى لا يقرؤون أعضاء O

@@ -342,9 +342,9 @@
       ".indexOn": [
         "ownerUid"
       ],
-      ".read": "auth != null && query.orderByChild === 'ownerUid' && query.equalTo === auth.uid",
+      ".read": "(auth != null) && (query.orderByChild === 'ownerUid') && ((query.equalTo === auth.uid) || ((query.equalTo === root.child('memberships').child(auth.uid).child('ownerUid').val()) && (root.child('memberships').child(auth.uid).child('manageTeam').val() === true) && (root.child('memberships').child(auth.uid).child('active').val() === true)))",
       "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || data.child('ownerUid').val() === auth.uid)"
+        ".read": "(auth != null && (auth.uid === $uid || data.child('ownerUid').val() === auth.uid)) || ((auth != null) && (data.child('ownerUid').val() === root.child('memberships').child(auth.uid).child('ownerUid').val()) && (root.child('memberships').child(auth.uid).child('manageTeam').val() === true) && (root.child('memberships').child(auth.uid).child('active').val() === true))"
       }
     },
     "billing": {

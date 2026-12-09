@@ -69,12 +69,15 @@ const Audit: React.FC = () => {
   const [who, setWho] = useState('');
   const [area, setArea] = useState('');
   const [q, setQ] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [limit, setLimit] = useState(PAGE);
   const [open, setOpen] = useState<AuditEntry | null>(null);
 
   useEffect(() => {
     if (!ownerUid) return;
     return onValue(
-      query(ref(db, `audit/${ownerUid}`), orderByChild('at'), limitToLast(PAGE)),
+      query(ref(db, `audit/${ownerUid}`), orderByChild('at'), limitToLast(limit)),
       (snap) => {
         const list: AuditEntry[] = [];
         snap.forEach((c) => {
@@ -89,11 +92,16 @@ const Audit: React.FC = () => {
         setLoading(false);
       },
     );
-  }, [ownerUid]);
+  }, [ownerUid, limit]);
 
   const people = useMemo(() => Array.from(new Map(entries.map((e) => [e.uid, e.name || e.uid])).entries()), [entries]);
   const shown = entries.filter(
-    (e) => (!who || e.uid === who) && (!area || e.area === area) && (!q || `${e.action} ${e.name} ${JSON.stringify(e.changes || [])}`.includes(q)),
+    (e) =>
+      (!who || e.uid === who) &&
+      (!area || e.area === area) &&
+      (!from || e.at >= new Date(`${from}T00:00:00`).getTime()) &&
+      (!to || e.at <= new Date(`${to}T23:59:59.999`).getTime()) &&
+      (!q || `${e.action} ${e.name} ${JSON.stringify(e.changes || [])}`.includes(q)),
   );
 
   const exportCsv = () => {
@@ -131,7 +139,7 @@ const Audit: React.FC = () => {
     <>
       <PageHeader
         title="سجل التعديلات"
-        description="من غيّر ماذا ومتى من الويب، مع القيمة قبل التعديل وبعده. السجل للإضافة فقط ولا يمكن تعديله أو حذفه"
+        description="من غيّر ماذا ومتى، من الويب أو الهاتف، مع القيمة قبل التعديل وبعده. يكتبه الخادم باسم صاحب الحساب الذي نفّذ العملية، ولا يمكن تعديله أو حذفه"
         actions={
           <Button variant="secondary" icon="download" onClick={exportCsv} disabled={!shown.length}>
             تصدير
@@ -140,14 +148,20 @@ const Audit: React.FC = () => {
       />
       {denied && (
         <Card className="mb-6 border-warning-100 bg-warning-50 p-4 text-sm text-warning-700">
-          سجل التعديلات غير متاح لحسابك الآن: إما أن الميزة لم تُفعَّل بعد، أو ليس لديك صلاحية عرضه.{' '}
+          تعذّر تحميل سجل التعديلات: إما أن السجل لم يُفعَّل بعد على المنصة، أو ليس لديك صلاحية عرضه (يمنحها المالك من الفريق والصلاحيات).{' '}
           <a href={`https://wa.me/${SUBSCRIBE_WHATSAPP}`} target="_blank" rel="noreferrer" className="font-medium underline">
             تواصل معنا
           </a>
         </Card>
       )}
       <Card className="mb-4 p-4">
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-5">
+          <Field label="من تاريخ">
+            <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          </Field>
+          <Field label="إلى تاريخ">
+            <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          </Field>
           <Field label="المستخدم">
             <Select value={who} onChange={(e) => setWho(e.target.value)}>
               <option value="">الكل</option>
@@ -180,7 +194,7 @@ const Audit: React.FC = () => {
           rowKey={(e) => e.id}
           loading={loading}
           onRowClick={setOpen}
-          empty={{ title: 'لا توجد تعديلات مسجلة', description: 'تظهر هنا كل عملية حفظ من الويب', icon: 'history' }}
+          empty={{ title: 'لا توجد تعديلات مسجلة', description: 'تظهر هنا كل عملية حفظ من الويب أو الهاتف', icon: 'history' }}
           mobileCard={(e) => (
             <div>
               <div className="flex items-center justify-between gap-2">
@@ -193,7 +207,14 @@ const Audit: React.FC = () => {
             </div>
           )}
         />
-        {entries.length >= PAGE && <p className="border-t border-line px-4 py-2 text-xs text-ink-subtle">يُعرض آخر {PAGE} تعديل</p>}
+        {entries.length >= limit && (
+          <div className="flex items-center justify-between border-t border-line px-4 py-2 text-xs text-ink-subtle">
+            <span>يُعرض آخر {limit} تعديل</span>
+            <Button size="sm" variant="ghost" onClick={() => setLimit((n) => n + PAGE)}>
+              عرض أقدم
+            </Button>
+          </div>
+        )}
       </Card>
       <DetailModal entry={open} onClose={() => setOpen(null)} />
     </>

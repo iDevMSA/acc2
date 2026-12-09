@@ -5,7 +5,7 @@ import Modal from '../components/ui/Modal';
 import DataTable, { Column } from '../components/ui/DataTable';
 import { useApp } from '../context/AppContext';
 import { usePos } from '../context/PosContext';
-import { AREAS, levelsOf, LEVEL_LABELS, Perms, ROLE_ORDER, ROLES, TeamMember, TeamRole } from '../lib/team';
+import { AREAS, grantableLevels, LEVEL_LABELS, Perms, ROLE_ORDER, ROLES, TeamMember, TeamRole, TRADE_SIDE_LABELS } from '../lib/team';
 import { createMember, MemberDraft, resetPassword, saveMember, setMemberActive, useTeam } from '../lib/teamApi';
 import { SUBSCRIBE_WHATSAPP } from '../lib/subscription';
 
@@ -31,7 +31,7 @@ const ROLE_TONE: Record<TeamRole, 'brand' | 'info' | 'warning' | 'neutral'> = {
   viewer: 'neutral',
 };
 
-const PermMatrix: React.FC<{ perms: Perms; onChange: (p: Perms) => void; disabled?: boolean }> = ({ perms, onChange, disabled }) => (
+const PermMatrix: React.FC<{ perms: Perms; onChange: (p: Perms) => void; disabled?: boolean; manager: TeamMember | null }> = ({ perms, onChange, disabled, manager }) => (
   <div className="divide-y divide-line rounded-lg border border-line">
     {AREAS.map((a) => (
       <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
@@ -40,7 +40,7 @@ const PermMatrix: React.FC<{ perms: Perms; onChange: (p: Perms) => void; disable
           <p className="text-xs text-ink-subtle">{a.hint}</p>
         </div>
         <div className="inline-flex rounded-lg border border-line bg-slate-50 p-0.5">
-          {levelsOf(a).map((l) => (
+          {grantableLevels(manager, a).map((l) => (
             <button
               key={l}
               type="button"
@@ -61,7 +61,9 @@ const PermMatrix: React.FC<{ perms: Perms; onChange: (p: Perms) => void; disable
 );
 
 const MemberModal: React.FC<{ open: boolean; onClose: () => void; row: Row | null }> = ({ open, onClose, row }) => {
-  const { ownerUid, actor } = useApp();
+  const { ownerUid, actor, member: manager } = useApp();
+  // المفوَّض: لا يمنح أكثر من صلاحياته، وفي فرعه فقط، ولا يمنح التفويض
+  const delegate = manager?.manageTeam ? manager : null;
   const { branches, registers } = usePos();
   const existing = row?.member;
   const isNew = !row;
@@ -75,12 +77,23 @@ const MemberModal: React.FC<{ open: boolean; onClose: () => void; row: Row | nul
     setErr('');
     setPassword('');
     if (existing)
-      setD({ name: existing.name, email: existing.email, phone: existing.phone || '', role: existing.role, perms: existing.perms, branchId: existing.branchId, cashRegisterId: existing.cashRegisterId });
+      setD({
+        name: existing.name,
+        email: existing.email,
+        phone: existing.phone || '',
+        role: existing.role,
+        perms: existing.perms,
+        branchId: existing.branchId,
+        cashRegisterId: existing.cashRegisterId,
+        tradeSide: existing.tradeSide || null,
+        manageTeam: existing.manageTeam === true,
+      });
     else if (row) {
       const role: TeamRole = row.posRole === 'manager' ? 'branchManager' : 'cashier';
       setD({ name: row.name, email: row.email, role, perms: ROLES[role].perms, branchId: row.branchId });
-    } else setD({ name: '', email: '', phone: '', role: 'accountant', perms: ROLES.accountant.perms, branchId: null, cashRegisterId: null });
-  }, [open, existing, row]);
+    } else setD({ name: '', email: '', phone: '', role: 'accountant', perms: ROLES.accountant.perms, branchId: delegate?.branchId || null, cashRegisterId: null, tradeSide: null });
+  }, [open, existing, row, delegate]);
+  const shownBranches = delegate?.branchId ? branches.filter((b) => b.id === delegate.branchId) : branches;
 
   const needsBranch = d.role === 'branchManager' || d.role === 'cashier';
   const branchRegisters = registers.filter((r) => r.branchId === d.branchId);
@@ -95,8 +108,9 @@ const MemberModal: React.FC<{ open: boolean; onClose: () => void; row: Row | nul
     if (!ownerUid || !actor) return;
     setBusy(true);
     try {
-      if (isNew) await createMember(ownerUid, actor, d, password);
-      else await saveMember(ownerUid, actor, row!.uid, d, existing);
+      const out: MemberDraft = delegate ? { ...d, manageTeam: undefined } : d;
+      if (isNew) await createMember(ownerUid, actor, out, password);
+      else await saveMember(ownerUid, actor, row!.uid, out, existing);
       onClose();
     } catch (e: any) {
       setErr(e?.message || 'تعذّر الحفظ');
@@ -148,7 +162,7 @@ const MemberModal: React.FC<{ open: boolean; onClose: () => void; row: Row | nul
               <button
                 key={r}
                 type="button"
-                onClick={() => setD({ ...d, role: r, perms: ROLES[r].perms })}
+                onClick={() => setD({ ...d, role: r, perms: ROLES[r].perms, tradeSide: ROLES[r].tradeSide || null })}
                 className={cx(
                   'rounded-lg border p-3 text-start transition',
                   d.role === r ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500' : 'border-line hover:bg-slate-50',
@@ -166,7 +180,7 @@ const MemberModal: React.FC<{ open: boolean; onClose: () => void; row: Row | nul
             <Field label="الفرع">
               <Select value={d.branchId || ''} onChange={(e) => setD({ ...d, branchId: e.target.value || null, cashRegisterId: null })}>
                 <option value="">— اختر —</option>
-                {branches.map((b) => (
+                {shownBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -193,8 +207,35 @@ const MemberModal: React.FC<{ open: boolean; onClose: () => void; row: Row | nul
         ) : (
           <div>
             <p className="mb-2 text-sm font-medium text-ink">الصلاحيات المفصلة</p>
-            <PermMatrix perms={d.perms} onChange={(perms) => setD({ ...d, perms })} />
+            <PermMatrix perms={d.perms} onChange={(perms) => setD({ ...d, perms })} manager={delegate} />
           </div>
+        )}
+        {d.role !== 'cashier' && d.perms.trade !== 'none' && (
+          <Field label="الفواتير التي يكتبها" hint="محاسب المبيعات لا يكتب فواتير شراء، ومحاسب المشتريات لا يكتب فواتير بيع">
+            <Select
+              value={d.tradeSide || 'all'}
+              onChange={(e) => setD({ ...d, tradeSide: e.target.value === 'sale' || e.target.value === 'purchase' ? e.target.value : null })}
+            >
+              {(['all', 'sale', 'purchase'] as const)
+                .filter((k) => !delegate?.tradeSide || k === delegate.tradeSide)
+                .map((k) => (
+                  <option key={k} value={k}>
+                    {TRADE_SIDE_LABELS[k]}
+                  </option>
+                ))}
+            </Select>
+          </Field>
+        )}
+        {!delegate && (
+          <label className="flex items-start gap-2 rounded-lg border border-line p-3 text-sm">
+            <input type="checkbox" className="mt-1" checked={d.manageTeam === true} onChange={(e) => setD({ ...d, manageTeam: e.target.checked })} />
+            <span>
+              <span className="block font-medium text-ink">يدير الفريق نيابة عنك</span>
+              <span className="block text-xs text-ink-subtle">
+                يضيف الأعضاء ويعدّلهم ويوقفهم، لكن لا يمنح أكثر من صلاحياته، ومدير الفرع لفرعه فقط، ولا يمس المفوَّضين الآخرين. كل ما يفعله يُسجَّل باسمه.
+              </span>
+            </span>
+          </label>
         )}
         {err && <p className="rounded-lg bg-danger-50 px-3 py-2 text-sm text-danger-700">{err}</p>}
       </div>
@@ -204,7 +245,7 @@ const MemberModal: React.FC<{ open: boolean; onClose: () => void; row: Row | nul
 
 // الفريق والصلاحيات: حسابات المحاسب ومدير الفرع والكاشير والمدقق (للمالك فقط)
 const Team: React.FC = () => {
-  const { ownerUid, actor } = useApp();
+  const { ownerUid, actor, member: me } = useApp();
   const { employees, branches } = usePos();
   const { members, denied } = useTeam(ownerUid);
   const [edit, setEdit] = useState<{ row: Row | null } | null>(null);
@@ -239,7 +280,11 @@ const Team: React.FC = () => {
       header: 'الدور',
       render: (r) =>
         r.member ? (
-          <Badge tone={ROLE_TONE[r.member.role]}>{ROLES[r.member.role].label}</Badge>
+          <span className="inline-flex flex-wrap gap-1">
+            <Badge tone={ROLE_TONE[r.member.role]}>{ROLES[r.member.role].label}</Badge>
+            {r.member.manageTeam && <Badge tone="info">يدير الفريق</Badge>}
+            {r.member.tradeSide && <Badge tone="neutral">{TRADE_SIDE_LABELS[r.member.tradeSide]}</Badge>}
+          </span>
         ) : (
           <Badge tone="neutral">{r.posRole === 'manager' ? 'مدير فرع (نقطة بيع)' : 'كاشير (نقطة بيع)'}</Badge>
         ),
@@ -253,7 +298,11 @@ const Team: React.FC = () => {
     {
       key: 'a',
       header: '',
-      render: (r) => (
+      render: (r) =>
+        // المفوَّض لا يعدّل نفسه ولا مفوَّضاً آخر (الخادم يرفض ذلك أيضاً)
+        me && (r.uid === me.uid || r.member?.manageTeam) ? (
+          <span className="text-xs text-ink-subtle">يديره المالك</span>
+        ) : (
         <div className="flex flex-wrap justify-end gap-1">
           <Button size="sm" variant="secondary" onClick={() => setEdit({ row: r })}>
             {r.member ? 'الصلاحيات' : 'منح صلاحيات'}
@@ -282,7 +331,7 @@ const Team: React.FC = () => {
             </Button>
           )}
         </div>
-      ),
+        ),
     },
   ];
 
@@ -299,12 +348,17 @@ const Team: React.FC = () => {
       />
       {denied && (
         <Card className="mb-6 border-warning-100 bg-warning-50 p-4 text-sm text-warning-700">
-          ميزة الفريق والصلاحيات غير مفعّلة بعد على حسابك، فلا يمكن إضافة أعضاء الآن.{' '}
+          تعذّر تحميل الفريق: خدمة الفريق والصلاحيات لم تُفعَّل بعد على المنصة. إن استمرت هذه الرسالة{' '}
           <a href={`https://wa.me/${SUBSCRIBE_WHATSAPP}`} target="_blank" rel="noreferrer" className="font-medium underline">
-            تواصل معنا لتفعيلها
+            تواصل معنا
           </a>
           .
         </Card>
+      )}
+      {me?.manageTeam && (
+        <p className="mb-4 rounded-lg bg-info-50 px-3 py-2 text-sm text-info-700">
+          أنت مفوَّض بإدارة الفريق: تمنح حتى صلاحياتك أنت{me.branchId ? '، في فرعك فقط' : ''}.
+        </p>
       )}
       {msg && <p className="mb-4 rounded-lg bg-info-50 px-3 py-2 text-sm text-info-700">{msg}</p>}
       <Card>
