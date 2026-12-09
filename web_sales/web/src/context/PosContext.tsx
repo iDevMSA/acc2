@@ -1,9 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { increment, onChildAdded, push, ref, remove, update } from 'firebase/database';
-import { createUserWithEmailAndPassword, signOut, updateProfile } from 'firebase/auth';
-import { db, secondaryAuth } from '../config/firebase';
+import { httpsCallable } from 'firebase/functions';
+import { db, functions } from '../config/firebase';
 import { watchValue } from '../lib/offlineStore';
-import { assertCanWrite } from '../lib/team';
+import { assertCanWrite, ROLES } from '../lib/team';
+import { createMember, removeMember, updateMemberFields } from '../lib/teamApi';
 import { logAudit, valueAt } from '../lib/audit';
 import { playSound, soundOfWrite } from '../lib/sounds';
 import { ImportRow } from '../lib/importer';
@@ -15,7 +16,6 @@ import {
   PosBranch,
   PosEmployee,
   PosInvoiceItem,
-  PosInvoiceJson,
   PosProduct,
   PosSession,
   PosWarehouse,
@@ -23,7 +23,6 @@ import {
   WarehouseLinks,
   BusinessType,
   cartTotals,
-  makeInvoiceNumber,
   parseBranch,
   parseEmployee,
   parseProduct,
@@ -48,6 +47,52 @@ const nowIso = () => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
 };
 
+export interface PosSettings {
+  /** نسبة الخصم القصوى للكاشير بلا موافقة (الافتراضي 10) */
+  maxDiscountPct: number;
+  /** بعد تحديث تطبيق الهاتف: لا يكتب الكاشير الفواتير والمخزون مباشرة أبداً */
+  serverOnly: boolean;
+}
+
+export interface QueueItem {
+  id: string;
+  sessionId: string;
+  status: 'pending' | 'processing' | 'done' | 'rejected';
+  number?: string;
+  total?: number;
+  error?: string;
+  clientAt?: string;
+  clientTotal?: number;
+  flags?: Record<string, number>;
+}
+
+export interface Approval {
+  id: string;
+  type: 'discount' | 'return';
+  amount: number;
+  invoiceId?: string | null;
+  registerId: string;
+  branchId?: string | null;
+  note?: string;
+  requestedBy: string;
+  requestedName: string;
+  status: 'pending' | 'approved' | 'rejected';
+  usedBy?: string | null;
+  createdAt: string;
+  decidedName?: string;
+}
+
+export const DEFAULT_MAX_DISCOUNT_PCT = 10;
+
+const call = async <T,>(name: string, data: unknown): Promise<T> => {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('هذه العملية تحتاج اتصالاً بالإنترنت');
+  try {
+    return (await httpsCallable(functions, name)(data)).data as T;
+  } catch (e: any) {
+    throw new Error(e?.message && !/^internal$/i.test(e.message) ? e.message : 'تعذّر التنفيذ، حاول مرة أخرى');
+  }
+};
+
 export interface CheckoutInput {
   items: PosInvoiceItem[];
   method: PayMethod;
@@ -56,6 +101,8 @@ export interface CheckoutInput {
   customerName?: string;
   customerPhone?: string;
   bankName?: string;
+  /** موافقة مدير على خصم أكبر من حد الكاشير */
+  approvalId?: string;
 }
 
 interface PosContextType {
@@ -94,8 +141,23 @@ interface PosContextType {
   resolveBarcode: (code: string) => Promise<CatalogEntry | null>;
 
   openSession: (registerId: string, openingCash: number) => Promise<string>;
-  closeSession: (session: PosSession, countedCash: number, note?: string) => Promise<void>;
-  checkout: (registerId: string, input: CheckoutInput) => Promise<{ number: string; change: number }>;
+  /** الإغلاق من الخادم: يحسب المتوقع والعجز ويرحّل القيد (يحتاج اتصالاً) */
+  closeSession: (session: PosSession, countedCash: number, note?: string) => Promise<{ overShort: number; postError?: string }>;
+  /** البيع: طلب في طابور الخادم (يعمل بدون اتصال). الرقم النهائي يصل من الخادم */
+  checkout: (registerId: string, input: CheckoutInput) => Promise<{ number: string; change: number; queueId: string }>;
+  /** سياسة المالك: حد خصم الكاشير، والبيع من الخادم فقط */
+  posSettings: PosSettings;
+  savePosSettings: (s: Partial<PosSettings>) => Promise<void>;
+  /** طلبات البيع التي أرسلها المستخدم الحالي وحالتها */
+  queue: QueueItem[];
+  approvals: Approval[];
+  requestApproval: (a: { type: 'discount' | 'return'; amount: number; registerId: string; invoiceId?: string; note?: string }) => Promise<string>;
+  decideApproval: (id: string, approve: boolean) => Promise<void>;
+  returnSale: (r: { invoiceId: string; sessionId: string; items: Array<{ productId: string; quantity: number }>; method: PayMethod; approvalId?: string; reason?: string }) => Promise<{ amount: number }>;
+  /** ترحيل جلسة مغلقة يدوياً (إن تعذّر الترحيل التلقائي) */
+  postSession: (sessionId: string) => Promise<void>;
+  /** تكلفة المنتجات (sales/{owner}/itemCosts) — لا يراها الكاشير */
+  itemCosts: Record<string, number>;
   relayScan: (registerId: string, code: string) => Promise<void>;
 }
 
@@ -109,26 +171,43 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const rawRef = useRef<Record<string, any>>({});
   rawRef.current = raw;
 
-  // الكاشير لا يرى إلا سجله وجلساته (قواعد Firebase ترفض قراءة القائمة كاملة)
+  // الكاشير لا يرى إلا سجله وجلساته وطلباته، ومدير الفرع جلسات فرعه وموظفيه (قواعد Firebase ترفض الباقي)
   const selfUid = isCashier ? user?.uid || '' : '';
+  const branchScope = !isCashier && member?.branchId ? member.branchId : '';
+  const uidNow = user?.uid || '';
   useEffect(() => {
     if (!ownerUid) return;
-    const nodes = ['branches', 'warehouses', 'products', 'cashRegisters', 'employees', 'invoiceSequence', 'posSessions', 'warehouseLinks', 'productMeta', 'barcodeCatalog'];
+    const nodes = [
+      'branches', 'warehouses', 'products', 'cashRegisters', 'employees', 'invoiceSequence', 'posSessions', 'warehouseLinks',
+      'productMeta', 'barcodeCatalog', 'posSettings', 'posQueue', 'approvals', ...(isCashier ? [] : ['itemCosts']),
+    ];
     const subs = nodes.map((n) => {
       const done = (v: any) => {
         setRaw((r) => ({ ...r, [n]: v }));
         setLoaded((l) => (l.has(n) ? l : new Set(l).add(n)));
       };
-      if (selfUid && n === 'employees') return watchValue(`sales/${ownerUid}/employees/${selfUid}`, (v) => done(v ? { [selfUid]: v } : null));
-      if (selfUid && n === 'posSessions') return watchValue(`sales/${ownerUid}/posSessions`, done, undefined, { child: 'cashierUid', equals: selfUid });
-      return watchValue(`sales/${ownerUid}/${n}`, done);
+      const failed = () => done(null);
+      const by = (child: string, equals: string) => watchValue(`sales/${ownerUid}/${n}`, done, failed, { child, equals });
+      if (n === 'posQueue') return uidNow ? by('createdByUid', uidNow) : () => undefined;
+      if (selfUid && n === 'employees') return watchValue(`sales/${ownerUid}/employees/${selfUid}`, (v) => done(v ? { [selfUid]: v } : null), failed);
+      if (selfUid && n === 'posSessions') return by('cashierUid', selfUid);
+      if (selfUid && n === 'approvals') return by('requestedBy', selfUid);
+      if (branchScope && (n === 'posSessions' || n === 'employees' || n === 'approvals')) return by('branchId', branchScope);
+      return watchValue(`sales/${ownerUid}/${n}`, done, failed);
     });
     return () => subs.forEach((u) => u());
-  }, [ownerUid, selfUid]);
+  }, [ownerUid, selfUid, branchScope, uidNow, isCashier]);
 
   const branches = useMemo(() => list(raw.branches, parseBranch).sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [raw.branches]);
   const warehouses = useMemo(() => list(raw.warehouses, parseWarehouse), [raw.warehouses]);
-  const products = useMemo(() => list(raw.products, parseProduct).sort((a, b) => a.name.localeCompare(b.name)), [raw.products]);
+  // التكلفة من itemCosts (منفصلة عن المنتج حتى لا يراها الكاشير)، وإلا من حقل الهاتف القديم
+  const products = useMemo(
+    () =>
+      list(raw.products, parseProduct)
+        .map((p) => (raw.itemCosts?.[p.id]?.cost !== undefined ? { ...p, costPrice: Number(raw.itemCosts[p.id].cost) || 0 } : p))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [raw.products, raw.itemCosts],
+  );
   const registers = useMemo(() => list(raw.cashRegisters, parseRegister), [raw.cashRegisters]);
   const employees = useMemo(() => list(raw.employees, parseEmployee), [raw.employees]);
   const sessions = useMemo(
@@ -142,6 +221,26 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [raw.warehouseLinks]);
   const productMeta: Record<string, ProductMeta> = useMemo(() => raw.productMeta || {}, [raw.productMeta]);
   const catalog: Record<string, CatalogEntry> = useMemo(() => raw.barcodeCatalog || {}, [raw.barcodeCatalog]);
+  const posSettings: PosSettings = useMemo(
+    () => ({
+      maxDiscountPct: Number.isFinite(Number(raw.posSettings?.maxDiscountPct)) && raw.posSettings?.maxDiscountPct !== null && raw.posSettings?.maxDiscountPct !== undefined ? Number(raw.posSettings.maxDiscountPct) : DEFAULT_MAX_DISCOUNT_PCT,
+      serverOnly: raw.posSettings?.serverOnly === true,
+    }),
+    [raw.posSettings],
+  );
+  const queue: QueueItem[] = useMemo(
+    () =>
+      list<QueueItem>(raw.posQueue, (k, j) => ({ ...j, id: k, status: j?.status || 'pending' })).sort((a, b) => (b.clientAt || '').localeCompare(a.clientAt || '')),
+    [raw.posQueue],
+  );
+  const approvals: Approval[] = useMemo(
+    () => list<Approval>(raw.approvals, (k, j) => ({ ...j, id: k })).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+    [raw.approvals],
+  );
+  const itemCosts: Record<string, number> = useMemo(
+    () => Object.fromEntries(Object.entries(raw.itemCosts || {}).map(([k, v]: [string, any]) => [k, Number(v?.cost) || 0])),
+    [raw.itemCosts],
+  );
   const me = useMemo(() => (isCashier && user ? employees.find((e) => e.uid === user.uid) || null : null), [isCashier, user, employees]);
 
   const write = useCallback(
@@ -170,6 +269,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [ownerUid, member, actor],
   );
   const newKey = useCallback((node: string) => push(ref(db, `sales/${ownerUid}/${node}`)).key!, [ownerUid]);
+
+  // التكلفة تُحفظ في itemCosts (لا يقرؤها الكاشير). حقل costPrice في المنتج يبقى لتطبيق الهاتف القديم،
+  // ويُصفَّر بعد تفعيل "البيع من الخادم فقط" (أي بعد تحديث الهاتف)
+  const serverOnly = raw.posSettings?.serverOnly === true;
+  const prodJson = useCallback((p: PosProduct) => productToJson(serverOnly ? { ...p, costPrice: 0 } : p), [serverOnly]);
+  const costEntry = (cost: number) => ({ cost: Number(cost) || 0, updatedAt: nowIso() });
 
   /* ───────── المالك: الفروع والمخازن والصناديق ───────── */
 
@@ -260,62 +365,39 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   /* ───────── المالك: حسابات الكاشير ───────── */
 
+  // حسابات الموظفين تمر بدوال الخادم (lib/teamApi): العضوية وسجل نقطة البيع ومرآة الهاتف معاً،
+  // والحذف يلغي جلسات الدخول ويعطّل الحساب. لا يكتب المتصفح سجل الموظف مباشرة.
   const createCashier = useCallback<PosContextType['createCashier']>(
     async (c) => {
       if (isCashier) throw new Error('صلاحية المالك فقط');
-      const a = secondaryAuth();
-      let uid: string;
-      try {
-        const cred = await createUserWithEmailAndPassword(a, c.email.trim(), c.password);
-        await updateProfile(cred.user, { displayName: c.name.trim() });
-        uid = cred.user.uid;
-      } catch (e: any) {
-        const code = e?.code || '';
-        throw new Error(
-          code === 'auth/email-already-in-use'
-            ? 'الإيميل مستخدم مسبقاً'
-            : code === 'auth/weak-password'
-              ? 'كلمة المرور ضعيفة (6 أحرف على الأقل)'
-              : code === 'auth/invalid-email'
-                ? 'إيميل غير صحيح'
-                : e?.message || 'تعذّر إنشاء الحساب',
-        );
-      } finally {
-        await signOut(a).catch(() => undefined);
-      }
-      // نفس ما يكتبه تطبيق الهاتف: سجل الموظف + خريطة الموظف ← المالك (تعطيه صلاحية بيانات المبيعات)
-      await update(ref(db), {
-        [`sales/${ownerUid}/employees/${uid}`]: {
-          uid,
-          name: c.name.trim(),
-          email: c.email.trim(),
-          role: c.role,
-          branchId: c.branchId || null,
-          cashRegisterId: c.cashRegisterId || null,
-          ownerUid,
-          phone: c.phone?.trim() || null,
-        },
-        [`employeeOwnerMap/${uid}`]: ownerUid,
-      });
-      playSound('success');
-      return uid;
+      const role = c.role === 'manager' ? 'branchManager' : 'cashier';
+      return createMember(ownerUid, actor!, { name: c.name, email: c.email, phone: c.phone, role, perms: ROLES[role].perms, branchId: c.branchId, cashRegisterId: c.cashRegisterId }, c.password);
     },
-    [isCashier, ownerUid],
+    [isCashier, ownerUid, actor],
   );
 
   const updateEmployee = useCallback<PosContextType['updateEmployee']>(
-    (uid, data) => write(Object.fromEntries(Object.entries(data).map(([k, v]) => [`employees/${uid}/${k}`, v ?? null]))),
-    [write],
+    async (uid, data) => {
+      if (isCashier) throw new Error('صلاحية المالك فقط');
+      const prev = employees.find((e) => e.uid === uid);
+      const posRole = data.role ?? prev?.role;
+      const role = posRole === 'manager' ? 'branchManager' : 'cashier';
+      await updateMemberFields(uid, {
+        ...data,
+        role,
+        branchId: data.branchId === undefined ? prev?.branchId ?? null : data.branchId,
+        cashRegisterId: data.cashRegisterId === undefined ? prev?.cashRegisterId ?? null : data.cashRegisterId,
+      });
+    },
+    [isCashier, employees],
   );
 
-  /** يُحذف سجل الموظف وربطه معاً فيفقد الوصول فوراً (حساب الدخول نفسه يبقى في Firebase Auth حتى المرحلة 1) */
   const removeEmployee = useCallback<PosContextType['removeEmployee']>(
     async (uid) => {
       if (isCashier) throw new Error('ليس لديك صلاحية حذف الموظفين');
-      await update(ref(db), { [`sales/${ownerUid}/employees/${uid}`]: null, [`employeeOwnerMap/${uid}`]: null });
-      playSound('success');
+      await removeMember(uid);
     },
-    [isCashier, ownerUid],
+    [isCashier],
   );
 
   /* ───────── المنتجات ───────── */
@@ -344,13 +426,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         trackExpiry: p.trackExpiry ?? prev?.trackExpiry ?? false,
       };
       const u: Updates = prev
-        ? Object.fromEntries(Object.entries(productToJson(full)).map(([k, v]) => [`products/${id}/${k}`, v]))
-        : { [`products/${id}`]: productToJson(full) };
+        ? Object.fromEntries(Object.entries(prodJson(full)).map(([k, v]) => [`products/${id}/${k}`, v]))
+        : { [`products/${id}`]: prodJson(full) };
+      u[`itemCosts/${id}`] = costEntry(full.costPrice);
       if (meta) u[`productMeta/${id}`] = Object.fromEntries(Object.entries(meta).filter(([, v]) => v));
       await write(u);
       return id;
     },
-    [products, newKey, ownerUid, write],
+    [products, newKey, ownerUid, write, prodJson],
   );
 
   const importProducts = useCallback<PosContextType['importProducts']>(
@@ -368,11 +451,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (v.category) patch.category = String(v.category);
           (['sellPrice', 'costPrice', 'quantity', 'vatRate'] as const).forEach((k) => v[k] != null && (patch[k] = num(v[k])));
           if (v.expiryDate) Object.assign(patch, { expiryDate: String(v.expiryDate), trackExpiry: true });
-          u[`products/${prev.id}`] = productToJson({ ...prev, ...patch });
+          u[`products/${prev.id}`] = prodJson({ ...prev, ...patch });
+          if (patch.costPrice !== undefined) u[`itemCosts/${prev.id}`] = costEntry(patch.costPrice);
           updated++;
         } else if (r.status === 'new') {
           const id = newKey('products');
-          u[`products/${id}`] = productToJson({
+          u[`products/${id}`] = prodJson({
             id,
             ownerUid,
             name: String(v.name).trim(),
@@ -389,16 +473,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             productionDate: null,
             trackExpiry: !!v.expiryDate,
           });
+          u[`itemCosts/${id}`] = costEntry(num(v.costPrice));
           added++;
         }
       }
       if (Object.keys(u).length) await write(u);
       return { added, updated };
     },
-    [products, newKey, ownerUid, write],
+    [products, newKey, ownerUid, write, prodJson],
   );
 
-  const deleteProduct = useCallback<PosContextType['deleteProduct']>((id) => write({ [`products/${id}`]: null, [`productMeta/${id}`]: null }), [write]);
+  const deleteProduct = useCallback<PosContextType['deleteProduct']>((id) => write({ [`products/${id}`]: null, [`productMeta/${id}`]: null, [`itemCosts/${id}`]: null }), [write]);
 
   /** تحويل كمية بين مخزنين مرتبطين: ينقص من المنتج ويزيد نفس الباركود في المخزن الآخر (أو يُنشأ) */
   const transferStock = useCallback<PosContextType['transferStock']>(
@@ -412,7 +497,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (target) u[`products/${target.id}/quantity`] = increment(qty);
       else {
         const id = newKey('products');
-        u[`products/${id}`] = productToJson({ ...p, id, warehouseId: toWarehouseId, quantity: qty });
+        u[`products/${id}`] = prodJson({ ...p, id, warehouseId: toWarehouseId, quantity: qty });
+        u[`itemCosts/${id}`] = costEntry(p.costPrice);
         if (productMeta[p.id]) u[`productMeta/${id}`] = productMeta[p.id];
       }
       u[`stockTransfers/${newKey('stockTransfers')}`] = {
@@ -426,7 +512,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       await write(u);
     },
-    [products, links, productMeta, newKey, user, write],
+    [products, links, productMeta, newKey, user, write, prodJson],
   );
 
   const resolveBarcode = useCallback<PosContextType['resolveBarcode']>(
@@ -448,43 +534,40 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const reg = registers.find((r) => r.id === registerId);
       if (!reg) throw new Error('الصندوق غير موجود');
       if (sessions.some((s) => s.registerId === registerId && !s.closedAt)) throw new Error('على هذا الصندوق جلسة مفتوحة بالفعل');
+      if (!(openingCash >= 0)) throw new Error('النقدية الافتتاحية لا تكون سالبة');
       const id = newKey('posSessions');
+      // المجاميع لا يكتبها المتصفح: الخادم يضيف كل بيع ومرتجع إليها
       await write({
         [`posSessions/${id}`]: {
           registerId,
           branchId: reg.branchId,
           cashierUid: user?.uid || '',
-          cashierName: me?.name || user?.displayName || user?.email || '',
+          cashierName: me?.name || member?.name || user?.displayName || user?.email || '',
           openedAt: nowIso(),
           openingCash: openingCash || 0,
-          running: { count: 0, cash: 0, card: 0, transfer: 0, total: 0 },
         },
         // نفس الحقل الذي يقرأه تطبيق الهاتف لحالة الصندوق
         [`cashRegisters/${registerId}/sessionOpen`]: true,
       });
       return id;
     },
-    [registers, sessions, newKey, user, me, write],
+    [registers, sessions, newKey, user, me, member, write],
   );
 
   const closeSession = useCallback<PosContextType['closeSession']>(
     async (session, countedCash, note) => {
-      const r = (session as any).running || {};
-      await write({
-        [`posSessions/${session.id}/closedAt`]: nowIso(),
-        [`posSessions/${session.id}/countedCash`]: countedCash,
-        [`posSessions/${session.id}/note`]: note || '',
-        [`posSessions/${session.id}/totals`]: {
-          count: r.count || 0,
-          cash: r.cash || 0,
-          card: r.card || 0,
-          transfer: r.transfer || 0,
-          total: r.total || 0,
-        },
-        [`cashRegisters/${session.registerId}/sessionOpen`]: false,
+      const pending = queue.filter((q) => q.sessionId === session.id && (q.status === 'pending' || q.status === 'processing')).length;
+      if (pending) throw new Error(`بانتظار إرسال ${pending} عملية بيع إلى الخادم — تأكد من الاتصال ثم أغلق`);
+      const r = await call<{ totals: { overShort: number }; posting: { ok: boolean; error?: string } }>('posClose', {
+        ownerUid,
+        sessionId: session.id,
+        countedCash,
+        note: note || '',
       });
+      playSound('success');
+      return { overShort: r.totals.overShort, postError: r.posting.ok ? undefined : r.posting.error };
     },
-    [write],
+    [queue, ownerUid],
   );
 
   const checkout = useCallback<PosContextType['checkout']>(
@@ -496,41 +579,96 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!input.items.length) throw new Error('السلة فارغة');
       const t = cartTotals(input.items, input.discount);
       if (input.method === 'cash' && input.paid + 1e-9 < t.rounded) throw new Error('المبلغ المدفوع أقل من الإجمالي');
-      const seq = (Number(raw.invoiceSequence) || 0) + 1;
-      const number = makeInvoiceNumber(seq, registerId, reg.branchId);
-      const inv: PosInvoiceJson = {
-        number,
-        cashRegisterId: registerId,
-        branchId: reg.branchId,
-        ownerUid,
+      // الكاشير: الخصم فوق حد المالك يحتاج موافقة (الخادم يفرضها أيضاً)
+      const gross = cartTotals(input.items, 0).total;
+      if (isCashier && input.discount > (gross * posSettings.maxDiscountPct) / 100 + 1e-9 && !input.approvalId)
+        throw new Error(`الخصم أكبر من حدك (${posSettings.maxDiscountPct}%) — اطلب موافقة المدير`);
+      const id = newKey('posQueue');
+      // طلب البيع فقط: الخادم يسعّر من القاعدة ويرقّم وينقص المخزون ويضيف إلى الجلسة (members/posQueueSale)
+      const req = {
+        sessionId: session.id,
+        registerId,
         createdByUid: user?.uid || '',
-        items: input.items.map((i) => ({ ...i, barcode: i.barcode || null })),
-        paymentMethod: input.method,
-        status: 'closed',
-        amountPaid: input.method === 'cash' ? input.paid : t.rounded,
+        items: input.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+        method: input.method,
+        paid: input.method === 'cash' ? input.paid : t.rounded,
         discount: input.discount || 0,
         customerPhone: input.customerPhone?.trim() || null,
         customerName: input.customerName?.trim() || null,
         bankName: input.bankName?.trim() || null,
-        transferAccountName: null,
-        createdAt: nowIso(),
-        createdByName: me?.name || user?.displayName || user?.email || null,
+        approvalId: input.approvalId || null,
+        clientAt: nowIso(),
+        clientTotal: t.rounded,
       };
-      // كتابة واحدة ذرّية تعمل بدون اتصال أيضاً (تُرسل عند عودة الشبكة)
-      const u: Updates = {
-        [`invoices/${newKey('invoices')}`]: inv,
-        invoiceSequence: increment(1),
-        [`posSessions/${session.id}/running/count`]: increment(1),
-        [`posSessions/${session.id}/running/${input.method}`]: increment(t.rounded),
-        [`posSessions/${session.id}/running/total`]: increment(t.rounded),
-      };
-      const byProduct = new Map<string, number>();
-      input.items.forEach((i) => byProduct.set(i.productId, (byProduct.get(i.productId) || 0) + i.quantity));
-      byProduct.forEach((q, id) => (u[`products/${id}/quantity`] = increment(-q)));
-      await write(u);
-      return { number, change: input.method === 'cash' ? input.paid - t.rounded : 0 };
+      // بدون اتصال: الطلب محفوظ محلياً ويُرسل عند عودة الشبكة، فلا ننتظر تأكيد الخادم أكثر من لحظة
+      const sent = write({ [`posQueue/${id}`]: req });
+      sent.catch(() => undefined);
+      await Promise.race([sent, new Promise((r) => setTimeout(r, 1500))]);
+      // رقم مؤقت للإيصال حتى يصل الرقم النهائي من الخادم
+      return { number: `مؤقت-${id.slice(-6)}`, change: input.method === 'cash' ? input.paid - t.rounded : 0, queueId: id };
     },
-    [registers, sessions, raw.invoiceSequence, ownerUid, user, me, newKey, write],
+    [registers, sessions, user, isCashier, posSettings, newKey, write],
+  );
+
+  const savePosSettings = useCallback<PosContextType['savePosSettings']>(
+    async (p) => {
+      if (member || isCashier) throw new Error('سياسة نقطة البيع للمالك وحده');
+      const u: Updates = {};
+      if (p.maxDiscountPct !== undefined) {
+        if (!(p.maxDiscountPct >= 0 && p.maxDiscountPct <= 100)) throw new Error('النسبة بين 0 و100');
+        u['posSettings/maxDiscountPct'] = p.maxDiscountPct;
+      }
+      if (p.serverOnly !== undefined) u['posSettings/serverOnly'] = p.serverOnly;
+      await write(u);
+    },
+    [member, isCashier, write],
+  );
+
+  const requestApproval = useCallback<PosContextType['requestApproval']>(
+    async (a) => {
+      const id = newKey('approvals');
+      const mine = me || employees.find((e) => e.uid === user?.uid);
+      await write({
+        [`approvals/${id}`]: {
+          type: a.type,
+          amount: Math.round((Number(a.amount) || 0) * 100) / 100,
+          invoiceId: a.invoiceId || null,
+          registerId: a.registerId,
+          // القواعد تشترط فرع سجل الموظف نفسه
+          branchId: mine?.branchId || null,
+          note: (a.note || '').slice(0, 200),
+          requestedBy: user?.uid || '',
+          requestedName: mine?.name || member?.name || user?.email || '',
+          status: 'pending',
+          createdAt: nowIso(),
+        },
+      });
+      return id;
+    },
+    [me, employees, user, member, newKey, write],
+  );
+
+  const decideApproval = useCallback<PosContextType['decideApproval']>(
+    async (id, approve) => {
+      await call('posDecide', { ownerUid, approvalId: id, approve });
+    },
+    [ownerUid],
+  );
+
+  const returnSale = useCallback<PosContextType['returnSale']>(
+    async (r) => {
+      const res = await call<{ amount: number }>('posReturn', { ownerUid, ...r });
+      playSound('success');
+      return res;
+    },
+    [ownerUid],
+  );
+
+  const postSession = useCallback<PosContextType['postSession']>(
+    async (sessionId) => {
+      await call('posPost', { ownerUid, sessionId });
+    },
+    [ownerUid],
   );
 
   const relayScan = useCallback<PosContextType['relayScan']>(
@@ -572,6 +710,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     closeSession,
     checkout,
     relayScan,
+    posSettings,
+    savePosSettings,
+    queue,
+    approvals,
+    requestApproval,
+    decideApproval,
+    returnSale,
+    postSession,
+    itemCosts,
   };
 
   return <PosContext.Provider value={value}>{children}</PosContext.Provider>;

@@ -1,10 +1,7 @@
 // سجل التعديلات: من غيّر ماذا ومتى، مع القيمة قبل التعديل وبعده.
 //
-// audit/{ownerUid}/{id} ← قيد واحد لكل حفظ من الويب. القواعد تجعله إضافة فقط (لا تعديل ولا حذف)
-// وتشترط أن يكون uid هو كاتب القيد، فلا يمكن نسبة تعديل لشخص آخر.
-// يُكتب بعد نجاح الحفظ وبمعزل عنه: إن رُفض (قواعد لم تُنشر بعد) لا يتأثر الحفظ نفسه.
-import { push, ref, serverTimestamp, set } from 'firebase/database';
-import { db } from '../config/firebase';
+// audit/{ownerUid}/{id} ← يكتبه الخادم وحده (members/: auditUsers, auditErp, auditSales) لكل تغيير
+// من الويب أو الهاتف، والمنفّذ يُؤخذ من رمز الدخول الذي حمله الطلب. القواعد ترفض أي كتابة من المتصفح.
 import { Area, areaOfWrite, TeamRole } from './team';
 
 export interface AuditChange {
@@ -130,23 +127,23 @@ export const describeWrite = (updates: Record<string, unknown>, before: (path: s
   return { action: parts.join('، '), area: areaOfWrite(paths), changes, more: Math.max(0, byEntity.size - MAX_CHANGES) };
 };
 
-export const logAudit = (ownerUid: string, actor: Actor, updates: Record<string, unknown>, before: (path: string) => unknown) => {
-  try {
-    const d = describeWrite(updates, before);
-    if (!d.action) return;
-    const entry = JSON.parse(
-      JSON.stringify({ uid: actor.uid, name: actor.name, role: actor.role, area: d.area, action: d.action, changes: d.changes, more: d.more || null }),
-    );
-    set(push(ref(db, `audit/${ownerUid}`)), { ...entry, at: serverTimestamp() }).catch(() => undefined);
-  } catch {
-    // السجل لا يُفشل الحفظ أبداً
-  }
-};
+/**
+ * لم يعد المتصفح يكتب السجل: الخادم يسجّل كل تغيير بنفسه فلا يمكن تزويره أو تخطيه.
+ * تبقى الدالة حتى لا تتغير نقاط الاستدعاء.
+ */
+export const logAudit = (_ownerUid: string, _actor: Actor, _updates: Record<string, unknown>, _before: (path: string) => unknown) => undefined;
 
 export const ROLE_NAMES: Record<string, string> = {
   owner: 'المالك',
+  admin: 'إدارة المنصة',
+  financialManager: 'مدير مالي',
   accountant: 'محاسب',
+  salesAccountant: 'محاسب مبيعات',
+  purchasesAccountant: 'محاسب مشتريات',
   branchManager: 'مدير فرع',
+  storekeeper: 'أمين مستودع',
   cashier: 'كاشير',
+  receptionist: 'موظف استقبال',
   viewer: 'مدقق',
+  unknown: 'غير معروف',
 };

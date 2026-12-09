@@ -5,7 +5,7 @@ import Modal from '../components/ui/Modal';
 import DataTable, { Column } from '../components/ui/DataTable';
 import { useApp } from '../context/AppContext';
 import { usePos } from '../context/PosContext';
-import { AREAS, Level, LEVEL_LABELS, Perms, ROLES, TeamMember, TeamRole } from '../lib/team';
+import { AREAS, levelsOf, LEVEL_LABELS, Perms, ROLE_ORDER, ROLES, TeamMember, TeamRole } from '../lib/team';
 import { createMember, MemberDraft, resetPassword, saveMember, setMemberActive, useTeam } from '../lib/teamApi';
 import { SUBSCRIBE_WHATSAPP } from '../lib/subscription';
 
@@ -19,11 +19,15 @@ interface Row {
   branchId?: string | null;
 }
 
-const ROLE_ORDER: TeamRole[] = ['accountant', 'branchManager', 'cashier', 'viewer'];
 const ROLE_TONE: Record<TeamRole, 'brand' | 'info' | 'warning' | 'neutral'> = {
+  financialManager: 'brand',
   accountant: 'brand',
+  salesAccountant: 'brand',
+  purchasesAccountant: 'brand',
   branchManager: 'info',
+  storekeeper: 'info',
   cashier: 'warning',
+  receptionist: 'warning',
   viewer: 'neutral',
 };
 
@@ -36,7 +40,7 @@ const PermMatrix: React.FC<{ perms: Perms; onChange: (p: Perms) => void; disable
           <p className="text-xs text-ink-subtle">{a.hint}</p>
         </div>
         <div className="inline-flex rounded-lg border border-line bg-slate-50 p-0.5">
-          {(a.viewOnly ? (['none', 'view'] as Level[]) : (['none', 'view', 'edit'] as Level[])).map((l) => (
+          {levelsOf(a).map((l) => (
             <button
               key={l}
               type="button"

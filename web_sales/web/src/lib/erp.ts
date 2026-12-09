@@ -33,6 +33,10 @@ export interface ErpSettings {
   /** حسابات ترحيل مبيعات نقطة البيع: النقدية، والبنك (الشبكة والتحويل) */
   posCashAccountId?: string;
   posBankAccountId?: string;
+  /** يكتبها ترحيل الخادم (members/pos.ts): مخزون نقطة البيع، فروقات الصندوق، مردودات المبيعات */
+  posInventoryAccountId?: string;
+  posOverShortAccountId?: string;
+  salesReturnsAccountId?: string;
   /** نسبة الضريبة المضافة الافتراضية في الفواتير */
   defaultVatPct?: number;
   /** حساب مصروف الرواتب العام وحساب الاستقطاعات */

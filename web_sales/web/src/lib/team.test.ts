@@ -52,3 +52,29 @@ test('audit description: verbs, grouping and before/after', () => {
   expect(JSON.parse(acc.before!)).toEqual({ name: 'قديم' });
   expect(JSON.parse(acc.after!)).toEqual({ name: 'جديد' });
 });
+
+describe('المرحلة 2: مستوى "بيع" للكاشير وجهة التجارة', () => {
+  const { can, sanitizePerms, sanitizeTradeSide, operatesRegister } = require('./team');
+  const cashier = parseMember('c', { role: 'cashier', perms: ROLES.cashier.perms });
+  it('الكاشير "بيع": لا يرى ولا يدير نقطة البيع، ويكتب طلبات البيع وجلسته فقط', () => {
+    expect(cashier.perms.pos).toBe('sell');
+    expect(can(cashier, 'pos', 'view')).toBe(false);
+    expect(() => assertCanWrite(cashier, ['sales/posQueue/q1', 'sales/approvals/a1'])).not.toThrow();
+    expect(() => assertCanWrite(cashier, ['sales/cashRegisters/R1/sessionOpen'])).not.toThrow();
+    expect(() => assertCanWrite(cashier, ['sales/products/p1/sellPrice'])).toThrow();
+    expect(() => assertCanWrite(cashier, ['sales/invoices/i1'])).toThrow();
+  });
+  it('"بيع" لقسم نقطة البيع وحده', () => {
+    expect(sanitizePerms('accountant', { trade: 'sell' }).trade).toBe('edit');
+    expect(sanitizePerms('viewer', { pos: 'sell' }).pos).toBe('sell');
+    expect(operatesRegister('cashier', ROLES.cashier.perms)).toBe(true);
+    expect(operatesRegister('cashier', { ...ROLES.cashier.perms, pos: 'none' })).toBe(false);
+  });
+  it('جهة التجارة من القالب أو المدخل', () => {
+    expect(sanitizeTradeSide('salesAccountant', undefined)).toBe('sale');
+    expect(sanitizeTradeSide('purchasesAccountant', undefined)).toBe('purchase');
+    expect(sanitizeTradeSide('accountant', undefined)).toBe(null);
+    expect(sanitizeTradeSide('salesAccountant', 'all')).toBe(null);
+    expect(sanitizeTradeSide('accountant', 'purchase')).toBe('purchase');
+  });
+});

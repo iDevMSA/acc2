@@ -1,0 +1,5 @@
+node_modules
+lib
+*.log
+test-emulator/database.rules.json
+*-debug.log

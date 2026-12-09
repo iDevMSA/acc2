@@ -11,8 +11,8 @@
 | `database.rules.json` | القواعد المولَّدة (لا تُعدَّل يدوياً) |
 | `database.rules.deployed-2026-12-09.json` | نسخة القواعد المنشورة حالياً، للتراجع |
 | `rules-test/rules.test.mjs` | 77 اختبار أمان على المحاكي |
-| `rules-test/results-phase0-rules.txt` | النتيجة على القواعد الجديدة: 77 ناجحة |
-| `rules-test/results-deployed-rules.txt` | نفس الاختبارات على القواعد المنشورة: 51 تفشل (الثغرات الحالية) |
+| `rules-test/results-current-rules.txt` | النتيجة على القواعد الحالية في المستودع (المرحلة صفر وحدها: 77 ناجحة) |
+| `rules-test/results-deployed-rules.txt` | نفس الاختبارات على القواعد المنشورة (عند المرحلة صفر: 51 تفشل) |
 
 تشغيل الاختبارات: `cd firebase/rules-test && npm install && npm test`
 على قواعد أخرى: `RULES_FILE=../database.rules.deployed-2026-12-09.json npm test`
