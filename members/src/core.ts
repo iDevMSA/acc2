@@ -51,6 +51,7 @@ export interface MemberInput {
   branchId?: unknown;
   cashRegisterId?: unknown;
   tradeSide?: unknown;
+  manageTeam?: unknown;
   active?: unknown;
 }
 
@@ -65,6 +66,8 @@ export interface Membership {
   cashRegisterId: string | null;
   /** فواتير البيع فقط أو الشراء فقط (القواعد تفرضها). null = الاثنتان */
   tradeSide: TradeSide | null;
+  /** مفوَّض بإدارة الفريق نيابة عن المالك، ضمن حدود صلاحياته وفرعه */
+  manageTeam?: boolean;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -80,6 +83,37 @@ export const assertOwner = async (db: Db, callerUid: string) => {
   const legacy = await db.get(`employeeOwnerMap/${callerUid}`);
   if (typeof legacy === 'string' && legacy !== callerUid && (await db.get(`sales/${legacy}/employees/${callerUid}`)))
     throw new UserError('permission-denied', 'إدارة الفريق للمالك وحده');
+};
+
+const ownerActor = { name: 'المالك', role: 'owner' as string };
+
+/** من يدير فريق المنشأة: المالك، أو عضو نشط فوّضه المالك (manageTeam) */
+export const teamManager = async (db: Db, callerUid: string) => {
+  const m = (await db.get(`memberships/${callerUid}`)) as Membership | null;
+  if (m && m.active === true && !m.removedAt) {
+    if (m.manageTeam !== true) throw new UserError('permission-denied', 'إدارة الفريق للمالك أو من فوّضه');
+    return { ownerUid: m.ownerUid, delegate: m, actor: { name: m.name || 'عضو', role: m.role as string } };
+  }
+  await assertOwner(db, callerUid);
+  return { ownerUid: callerUid, delegate: null as Membership | null, actor: ownerActor };
+};
+
+const RANK: Record<string, number> = { none: 0, sell: 0.5, view: 1, edit: 2 };
+
+/**
+ * المفوَّض لا يمنح أكثر مما يملك: كل قسم بمستوى لا يزيد على مستواه، وفي فرعه إن كان مقيّداً بفرع،
+ * وبجهة تجارته إن كانت محددة، ولا يدير مفوَّضاً آخر ولا يمنح التفويض.
+ */
+export const assertWithin = (
+  d: Membership | null,
+  t: { role: TeamRole; perms: Perms; branchId: string | null; tradeSide: TradeSide | null; manageTeam?: boolean },
+  msg = 'لا يمكنك منح صلاحيات أكبر من صلاحياتك',
+) => {
+  if (!d) return;
+  if (t.manageTeam) throw new UserError('permission-denied', msg === 'لا يمكنك منح صلاحيات أكبر من صلاحياتك' ? 'تفويض إدارة الفريق يمنحه المالك وحده' : msg);
+  for (const a of AREAS) if ((RANK[t.perms[a.id]] || 0) > (RANK[d.perms?.[a.id]] || 0)) throw new UserError('permission-denied', msg);
+  if (d.branchId && t.branchId !== d.branchId) throw new UserError('permission-denied', msg === 'لا يمكنك منح صلاحيات أكبر من صلاحياتك' ? 'أنت مفوَّض لفرعك فقط' : msg);
+  if (d.tradeSide && t.perms.trade !== 'none' && t.tradeSide !== d.tradeSide) throw new UserError('permission-denied', msg);
 };
 
 const needsBranch = (role: TeamRole) => role === 'branchManager' || role === 'cashier';
@@ -129,10 +163,10 @@ export const auditEntry = (
   [`audit/${ownerUid}/${db.newKey(`audit/${ownerUid}`)}`]: { ...e, changes: e.changes || [], at: now, source: 'server' },
 });
 
-const ownerActor = { name: 'المالك', role: 'owner' };
 
 export const createMember = async (db: Db, auth: AuthAdmin, callerUid: string, input: MemberInput, now = Date.now()) => {
-  await assertOwner(db, callerUid);
+  const mgr = await teamManager(db, callerUid);
+  const ownerUid = mgr.ownerUid;
   const role = input.role;
   if (!isTeamRole(role)) throw new UserError('invalid-argument', 'دور غير معروف');
   const name = str(input.name, 80);
@@ -143,20 +177,25 @@ export const createMember = async (db: Db, auth: AuthAdmin, callerUid: string, i
   if (password.length < 6) throw new UserError('invalid-argument', 'كلمة المرور 6 أحرف على الأقل');
   const branchId = needsBranch(role) ? optStr(input.branchId) : null;
   const cashRegisterId = role === 'cashier' ? optStr(input.cashRegisterId) : null;
-  await validateScope(db, callerUid, role, branchId, cashRegisterId);
+  await validateScope(db, ownerUid, role, branchId, cashRegisterId);
+  const perms = sanitizePerms(role, input.perms);
+  const tradeSide = sanitizeTradeSide(role, input.tradeSide);
+  const manageTeam = input.manageTeam === true;
+  assertWithin(mgr.delegate, { role, perms, branchId, tradeSide, manageTeam });
 
   const uid = await auth.createUser({ email, password, displayName: name });
   const iso = new Date(now).toISOString();
   const m: Membership = {
-    ownerUid: callerUid,
+    ownerUid,
     role,
-    perms: sanitizePerms(role, input.perms),
+    perms,
     name,
     email,
     phone: optStr(input.phone),
     branchId,
     cashRegisterId,
-    tradeSide: sanitizeTradeSide(role, input.tradeSide),
+    tradeSide,
+    ...(manageTeam ? { manageTeam: true } : {}),
     active: true,
     createdAt: iso,
     updatedAt: iso,
@@ -166,9 +205,9 @@ export const createMember = async (db: Db, auth: AuthAdmin, callerUid: string, i
   try {
     await db.update({
       ...memberWrites(uid, m),
-      ...auditEntry(db, callerUid, { uid: callerUid, ...ownerActor, area: 'settings', action: `أضاف عضو الفريق ${name} (${ROLES[role].label})` }, now),
+      ...auditEntry(db, ownerUid, { uid: callerUid, ...mgr.actor, area: 'settings', action: `أضاف عضو الفريق ${name} (${ROLES[role].label})` }, now),
     });
-    await auth.setClaims(uid, { o: callerUid, r: role });
+    await auth.setClaims(uid, { o: ownerUid, r: role });
   } catch (e) {
     // لا نترك حساب دخول بلا عضوية
     await auth.deleteUser(uid).catch(() => undefined);
@@ -177,20 +216,29 @@ export const createMember = async (db: Db, auth: AuthAdmin, callerUid: string, i
   return { uid };
 };
 
-const loadOwned = async (db: Db, callerUid: string, uid: unknown) => {
+const loadOwned = async (db: Db, ownerUid: string, callerUid: string, uid: unknown) => {
   if (typeof uid !== 'string' || !uid) throw new UserError('invalid-argument', 'العضو غير محدد');
   if (uid === callerUid) throw new UserError('permission-denied', 'لا يمكنك تعديل صلاحياتك أو حذف نفسك');
   const m = (await db.get(`memberships/${uid}`)) as Membership | null;
   if (m) {
-    if (m.ownerUid !== callerUid) throw new UserError('permission-denied', 'هذا العضو ليس في فريقك');
-    return { uid, m };
+    if (m.ownerUid !== ownerUid) throw new UserError('permission-denied', 'هذا العضو ليس في فريقك');
+    // قاعدة البيانات لا تحفظ null: نعيد الحقول الفارغة حتى لا تُكتب undefined في التحديث
+    const norm: Membership = {
+      ...m,
+      phone: m.phone ?? null,
+      branchId: m.branchId ?? null,
+      cashRegisterId: m.cashRegisterId ?? null,
+      tradeSide: m.tradeSide ?? null,
+      perms: m.perms || ({} as Perms),
+    };
+    return { uid, m: norm };
   }
   // موظف نقطة بيع قديم أنشأه الهاتف أو الويب قبل العضوية
-  const emp = await db.get(`sales/${callerUid}/employees/${uid}`);
+  const emp = await db.get(`sales/${ownerUid}/employees/${uid}`);
   if (!emp) throw new UserError('not-found', 'العضو غير موجود');
   const role: TeamRole = emp.role === 'manager' ? 'branchManager' : 'cashier';
   const legacy: Membership = {
-    ownerUid: callerUid,
+    ownerUid,
     role,
     perms: ROLES[role].perms,
     name: str(emp.name, 80),
@@ -202,21 +250,22 @@ const loadOwned = async (db: Db, callerUid: string, uid: unknown) => {
     active: emp.active !== false,
     createdAt: '',
     updatedAt: '',
-    createdBy: callerUid,
+    createdBy: ownerUid,
     v: 0,
   };
   return { uid, m: legacy };
 };
 
 export const updateMember = async (db: Db, auth: AuthAdmin, callerUid: string, input: MemberInput & { uid?: unknown }, now = Date.now()) => {
-  await assertOwner(db, callerUid);
-  const { uid, m: prev } = await loadOwned(db, callerUid, input.uid);
+  const mgr = await teamManager(db, callerUid);
+  const ownerUid = mgr.ownerUid;
+  const { uid, m: prev } = await loadOwned(db, ownerUid, callerUid, input.uid);
   if (prev.removedAt) throw new UserError('failed-precondition', 'هذا العضو محذوف');
   const role = input.role === undefined ? prev.role : input.role;
   if (!isTeamRole(role)) throw new UserError('invalid-argument', 'دور غير معروف');
   const branchId = needsBranch(role) ? (input.branchId === undefined ? prev.branchId : optStr(input.branchId)) : null;
   const cashRegisterId = role === 'cashier' ? (input.cashRegisterId === undefined ? prev.cashRegisterId : optStr(input.cashRegisterId)) : null;
-  await validateScope(db, callerUid, role, branchId, cashRegisterId);
+  await validateScope(db, ownerUid, role, branchId, cashRegisterId);
   const active = input.active === undefined ? prev.active : input.active === true;
   const m: Membership = {
     ...prev,
@@ -233,10 +282,21 @@ export const updateMember = async (db: Db, auth: AuthAdmin, callerUid: string, i
     updatedAt: new Date(now).toISOString(),
     v: (prev.v || 0) + 1,
   };
+  // تفويض الفريق: المالك وحده يمنحه أو يسحبه
+  if (input.manageTeam !== undefined) {
+    if (mgr.delegate) throw new UserError('permission-denied', 'تفويض إدارة الفريق يمنحه المالك وحده');
+    if (input.manageTeam === true) m.manageTeam = true;
+    else delete m.manageTeam;
+  }
+  // المفوَّض: العضو قبل التعديل وبعده ضمن حدوده
+  if (mgr.delegate) {
+    assertWithin(mgr.delegate, prev, 'هذا العضو خارج نطاق تفويضك');
+    assertWithin(mgr.delegate, m);
+  }
   const what = active !== prev.active ? (active ? 'أعاد تفعيل' : 'أوقف') : 'عدّل صلاحيات';
   await db.update({
     ...memberWrites(uid, m),
-    ...auditEntry(db, callerUid, { uid: callerUid, ...ownerActor, area: 'settings', action: `${what} ${m.name} (${ROLES[role].label})` }, now),
+    ...auditEntry(db, ownerUid, { uid: callerUid, ...mgr.actor, area: 'settings', action: `${what} ${m.name} (${ROLES[role].label})` }, now),
   });
   if (!active) {
     await auth.revokeTokens(uid);
@@ -244,22 +304,24 @@ export const updateMember = async (db: Db, auth: AuthAdmin, callerUid: string, i
     await auth.setClaims(uid, null);
   } else {
     if (!prev.active) await auth.setDisabled(uid, false);
-    await auth.setClaims(uid, { o: callerUid, r: role });
+    await auth.setClaims(uid, { o: ownerUid, r: role });
   }
   return { uid };
 };
 
 /** حذف العضو: يفقد الوصول فوراً (القواعد تقرأ العضوية)، وتُلغى جلساته، ويُعطَّل حساب دخوله */
 export const removeMember = async (db: Db, auth: AuthAdmin, callerUid: string, input: { uid?: unknown }, now = Date.now()) => {
-  await assertOwner(db, callerUid);
-  const { uid, m } = await loadOwned(db, callerUid, input.uid);
+  const mgr = await teamManager(db, callerUid);
+  const ownerUid = mgr.ownerUid;
+  const { uid, m } = await loadOwned(db, ownerUid, callerUid, input.uid);
+  if (mgr.delegate) assertWithin(mgr.delegate, m, 'هذا العضو خارج نطاق تفويضك');
   const iso = new Date(now).toISOString();
   const removed: Membership = { ...m, active: false, removedAt: iso, updatedAt: iso, v: (m.v || 0) + 1 };
   await db.update({
     [`memberships/${uid}`]: removed,
     [`employeeOwnerMap/${uid}`]: null,
-    [`sales/${callerUid}/employees/${uid}`]: null,
-    ...auditEntry(db, callerUid, { uid: callerUid, ...ownerActor, area: 'settings', action: `حذف عضو الفريق ${m.name}` }, now),
+    [`sales/${ownerUid}/employees/${uid}`]: null,
+    ...auditEntry(db, ownerUid, { uid: callerUid, ...mgr.actor, area: 'settings', action: `حذف عضو الفريق ${m.name}` }, now),
   });
   await auth.revokeTokens(uid);
   await auth.setDisabled(uid, true);

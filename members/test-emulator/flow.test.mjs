@@ -221,6 +221,21 @@ await t('م2: الإغلاق من الخادم يحسب العجز ويرحّل 
   await fails(c2.call('posClose', { ownerUid: O, sessionId: SID, countedCash: 193 }));
 });
 
+// ───────── المرحلة 3: تفويض إدارة الفريق ─────────
+await t('م3: مدير الفرع المفوَّض يضيف كاشيراً لفرعه ويقرأ الفريق، ولا يتجاوز حدوده', async () => {
+  const mgrUid = mgr.auth.currentUser.uid;
+  await fails(mgr.call('membersCreate', { name: 'ك', email: 'c3@test.com', password: 'secret8', role: 'cashier', branchId: 'b1', cashRegisterId: 'R1' }));
+  await owner.call('membersUpdate', { uid: mgrUid, manageTeam: true });
+  const { uid } = await mgr.call('membersCreate', { name: 'ك', email: 'c3@test.com', password: 'secret8', role: 'cashier', branchId: 'b1', cashRegisterId: 'R1' });
+  const team = (await get(query(ref(mgr.db, 'memberships'), orderByChild('ownerUid'), equalTo(O)))).val() || {};
+  if (!team[uid] || team[uid].ownerUid !== O) throw new Error(JSON.stringify(Object.keys(team)));
+  await fails(mgr.call('membersCreate', { name: 'م', email: 'acc3@test.com', password: 'secret8', role: 'accountant' }));
+  await fails(mgr.call('membersUpdate', { uid, manageTeam: true }));
+  await fails(mgr.call('membersUpdate', { uid: mgrUid, role: 'financialManager' }));
+  await owner.call('membersUpdate', { uid: mgrUid, manageTeam: false });
+  await fails(mgr.call('membersRemove', { uid }));
+});
+
 const report = results.join('\n');
 console.log(report);
 writeFileSync(new URL('./results.txt', import.meta.url), report + '\n');

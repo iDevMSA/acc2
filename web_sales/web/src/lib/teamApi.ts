@@ -46,6 +46,9 @@ export interface MemberDraft {
   perms: Perms;
   branchId?: string | null;
   cashRegisterId?: string | null;
+  tradeSide?: 'sale' | 'purchase' | null;
+  /** يرسله المالك وحده (الخادم يرفضه من المفوَّض) */
+  manageTeam?: boolean;
 }
 
 const DEPLOY_MSG = 'خدمة الفريق لم تُنشر بعد على الخادم (firebase deploy --only functions:members)';
@@ -68,6 +71,8 @@ const draftData = (d: MemberDraft) => ({
   perms: d.perms,
   branchId: d.branchId || null,
   cashRegisterId: d.cashRegisterId || null,
+  tradeSide: d.tradeSide === 'sale' || d.tradeSide === 'purchase' ? d.tradeSide : 'all',
+  ...(d.manageTeam === undefined ? {} : { manageTeam: d.manageTeam }),
 });
 
 // actor يبقى في التوقيع للتوافق: المنفّذ يحدده الخادم من رمز الدخول، لا المتصفح

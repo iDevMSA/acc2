@@ -79,6 +79,9 @@ const seed = () => ({
       BM: ['branchManager', true, 'O', { branchId: 'b1' }],
       SACC: ['salesAccountant', true, 'O', { tradeSide: 'sale' }],
       PACC: ['purchasesAccountant', true, 'O', { tradeSide: 'purchase' }],
+      DEL: ['accountant', true, 'O', { manageTeam: true }],
+      DELB: ['accountant', true, 'B', { manageTeam: true }],
+      DELOFF: ['accountant', false, 'O', { manageTeam: true }],
     }).map(([uid, [role, active, owner, extra]]) => [uid, { ownerUid: owner || 'O', role, active, perms: PERMS[role], name: uid, ...(extra || {}) }]),
   ),
   billing: { P: { paidUntil: 9e15 }, O: { paidUntil: 1000 } },
@@ -530,6 +533,20 @@ await t('طلب موافقة: الكاشير يطلب باسمه معلّقاً 
   await no(set(ref(db('CM'), 'sales/O/approvals/a4'), { type: 'return', requestedBy: 'CM', status: 'pending', branchId: 'b2' }));
   await no(set(ref(d, 'sales/O/returnedQty/i1/p1'), 0));
   await no(set(ref(d, 'sales/O/returns/r1'), { amount: 5, byUid: 'C1' }));
+});
+
+section('م3. تفويض إدارة الفريق');
+await t('المفوَّض يقرأ أعضاء منشأته ولا يكتب العضوية', async () => {
+  await ok(byField(db('DEL'), 'memberships', 'ownerUid', 'O'));
+  await ok(get(ref(db('DEL'), 'memberships/ACC')));
+  await no(set(ref(db('DEL'), 'memberships/ACC/perms/settings'), 'edit'));
+  await no(set(ref(db('DEL'), 'memberships/DEL/manageTeam'), true));
+});
+await t('غير المفوَّض والموقوف ومفوَّض منشأة أخرى لا يقرؤون أعضاء O', async () => {
+  await no(byField(db('ACC'), 'memberships', 'ownerUid', 'O'));
+  await no(byField(db('DELOFF'), 'memberships', 'ownerUid', 'O'));
+  await no(byField(db('DELB'), 'memberships', 'ownerUid', 'O'));
+  await no(get(ref(db('DELB'), 'memberships/ACC')));
 });
 
 const report = results.join('\n');

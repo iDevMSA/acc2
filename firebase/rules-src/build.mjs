@@ -392,8 +392,18 @@ const rules = {
     // العضوية: الخادم وحده يكتبها. العضو يقرأ سجله، والمالك يقرأ أعضاءه (استعلام ownerUid)
     memberships: {
       '.indexOn': ['ownerUid'],
-      '.read': "auth != null && query.orderByChild === 'ownerUid' && query.equalTo === auth.uid",
-      $uid: { '.read': "auth != null && (auth.uid === $uid || data.child('ownerUid').val() === auth.uid)" },
+      // المالك يقرأ أعضاءه، والمفوَّض بإدارة الفريق يقرأ أعضاء منشأته (الكتابة عبر الدوال فقط)
+      '.read': and(
+        'auth != null',
+        "query.orderByChild === 'ownerUid'",
+        or('query.equalTo === auth.uid', and(`query.equalTo === ${MEM}.child('ownerUid').val()`, `${MEM}.child('manageTeam').val() === true`, `${MEM}.child('active').val() === true`)),
+      ),
+      $uid: {
+        '.read': or(
+          "auth != null && (auth.uid === $uid || data.child('ownerUid').val() === auth.uid)",
+          and('auth != null', `data.child('ownerUid').val() === ${MEM}.child('ownerUid').val()`, `${MEM}.child('manageTeam').val() === true`, `${MEM}.child('active').val() === true`),
+        ),
+      },
     },
     billing: { $uid: { '.read': or(`auth != null && (auth.uid === $uid || ${isAdmin})`, isMem('$uid')) } },
     usage: { $uid: { '.read': or(`auth != null && (auth.uid === $uid || ${isAdmin})`, isMem('$uid')) } },

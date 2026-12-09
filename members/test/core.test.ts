@@ -100,7 +100,7 @@ describe('createMember', () => {
 
   it('العضو لا يضيف أعضاء (حتى المدير المالي)', async () => {
     const db = memDb({ ...seed(), memberships: { FM: { ownerUid: 'O', role: 'financialManager', active: true } } });
-    await expect(createMember(db, fakeAuth().a, 'FM', { name: 'x', email: 'x@x.com', password: '123456', role: 'cashier', branchId: 'b1', cashRegisterId: 'R1' })).rejects.toThrow('للمالك وحده');
+    await expect(createMember(db, fakeAuth().a, 'FM', { name: 'x', email: 'x@x.com', password: '123456', role: 'cashier', branchId: 'b1', cashRegisterId: 'R1' })).rejects.toThrow('للمالك أو من فوّضه');
   });
 
   it('كاشير قديم (ربط + سجل) لا يضيف أعضاء', async () => {
@@ -254,4 +254,70 @@ it('src/shared/team.ts نسخة مطابقة من الويب (npm run sync)', ()
   const a = readFileSync(join(__dirname, '../src/shared/team.ts'), 'utf8');
   const b = readFileSync(join(__dirname, '../../web_sales/web/src/lib/team.ts'), 'utf8');
   expect(a).toBe(b);
+});
+
+describe('تفويض إدارة الفريق (المرحلة 3)', () => {
+  const withDelegates = () => {
+    const s: any = seed();
+    s.sales.O.branches.b2 = { name: 'الفرع 2' };
+    s.sales.O.cashRegisters.R2 = { name: 'صندوق 2', branchId: 'b2' };
+    s.memberships = {
+      BM: { ownerUid: 'O', role: 'branchManager', perms: ROLES.branchManager.perms, branchId: 'b1', active: true, manageTeam: true, name: 'مدير' },
+      FM: { ownerUid: 'O', role: 'financialManager', perms: ROLES.financialManager.perms, active: true, manageTeam: true, name: 'مالي' },
+      FM2: { ownerUid: 'O', role: 'financialManager', perms: ROLES.financialManager.perms, active: true, manageTeam: true, name: 'مالي 2' },
+      C9: { ownerUid: 'O', role: 'cashier', perms: ROLES.cashier.perms, branchId: 'b2', cashRegisterId: 'R2', active: true, name: 'كاشير ف2' },
+      ACC: { ownerUid: 'O', role: 'accountant', perms: ROLES.accountant.perms, active: true, name: 'محاسب' },
+    };
+    return s;
+  };
+  const cashierIn = (b: string, r: string) => ({ name: 'ك', email: `k${b}@x.com`, password: '123456', role: 'cashier', branchId: b, cashRegisterId: r });
+
+  it('مدير الفرع المفوَّض يضيف كاشيراً في فرعه فقط، والسجل باسمه', async () => {
+    const db = memDb(withDelegates());
+    const { uid } = await createMember(db, fakeAuth().a, 'BM', cashierIn('b1', 'R1'));
+    expect(db.data.memberships[uid].ownerUid).toBe('O');
+    expect(Object.values(db.data.audit.O).at(-1)).toMatchObject({ uid: 'BM', name: 'مدير', role: 'branchManager' });
+    await expect(createMember(db, fakeAuth().a, 'BM', cashierIn('b2', 'R2'))).rejects.toThrow('فرعك');
+    await expect(createMember(db, fakeAuth().a, 'BM', { name: 'م', email: 'm@x.com', password: '123456', role: 'accountant' })).rejects.toThrow(UserError);
+  });
+
+  it('المفوَّض لا يمنح أكثر من صلاحياته ولا يمنح التفويض', async () => {
+    const db = memDb(withDelegates());
+    // المدير المالي: نقطة البيع "عرض" فقط، والإعدادات "عرض"
+    await expect(createMember(db, fakeAuth().a, 'FM', { name: 'x', email: 'x@x.com', password: '123456', role: 'accountant', perms: { ...ROLES.accountant.perms, settings: 'edit' } })).rejects.toThrow('أكبر من صلاحياتك');
+    await expect(createMember(db, fakeAuth().a, 'FM', { name: 'x', email: 'y@x.com', password: '123456', role: 'accountant', manageTeam: true })).rejects.toThrow('المالك وحده');
+    await expect(updateMember(db, fakeAuth().a, 'FM', { uid: 'ACC', perms: { ...ROLES.accountant.perms, settings: 'edit' } })).rejects.toThrow('أكبر من صلاحياتك');
+    await expect(updateMember(db, fakeAuth().a, 'FM', { uid: 'ACC', manageTeam: true })).rejects.toThrow('المالك وحده');
+    await updateMember(db, fakeAuth().a, 'FM', { uid: 'ACC', perms: { ...ROLES.accountant.perms, payroll: 'none' } });
+    expect(db.data.memberships.ACC.perms.payroll).toBe('none');
+  });
+
+  it('المفوَّض لا يعدّل ولا يحذف مفوَّضاً آخر ولا عضواً خارج فرعه', async () => {
+    const db = memDb(withDelegates());
+    await expect(removeMember(db, fakeAuth().a, 'FM', { uid: 'FM2' })).rejects.toThrow('خارج نطاق');
+    await expect(removeMember(db, fakeAuth().a, 'BM', { uid: 'C9' })).rejects.toThrow('خارج نطاق');
+    await expect(updateMember(db, fakeAuth().a, 'BM', { uid: 'C9', branchId: 'b1', cashRegisterId: 'R1' })).rejects.toThrow('خارج نطاق');
+    await expect(updateMember(db, fakeAuth().a, 'FM', { uid: 'FM' })).rejects.toThrow('صلاحياتك');
+  });
+
+  it('المالك يمنح التفويض ويسحبه، والعضو بلا تفويض لا يدير', async () => {
+    const db = memDb(withDelegates());
+    await expect(createMember(db, fakeAuth().a, 'ACC', cashierIn('b1', 'R1'))).rejects.toThrow('من فوّضه');
+    await updateMember(db, fakeAuth().a, 'O', { uid: 'ACC', manageTeam: true });
+    expect(db.data.memberships.ACC.manageTeam).toBe(true);
+    await updateMember(db, fakeAuth().a, 'O', { uid: 'ACC', manageTeam: false });
+    expect(db.data.memberships.ACC.manageTeam).toBeUndefined();
+  });
+});
+
+it('تعديل عضو حُفظ بلا حقول فارغة (قاعدة البيانات تحذف null) لا يكتب undefined', async () => {
+  const db = memDb({ ...seed(), memberships: { A1: { ownerUid: 'O', role: 'accountant', perms: ROLES.accountant.perms, active: true, name: 'م', email: 'm@x.com' } } });
+  const hasUndefined = (v: any): boolean => v === undefined || (!!v && typeof v === 'object' && Object.values(v).some(hasUndefined));
+  const orig = db.update;
+  db.update = async (u) => {
+    // مثل firebase-admin: يرفض أي undefined
+    if (hasUndefined(u)) throw new Error('undefined in update');
+    return orig(u);
+  };
+  await updateMember(db, fakeAuth().a, 'O', { uid: 'A1', name: 'جديد' });
 });

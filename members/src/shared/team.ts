@@ -36,6 +36,8 @@ export interface TeamMember {
   branchId?: string | null;
   /** محاسب المبيعات لا يكتب فواتير شراء، ومحاسب المشتريات لا يكتب فواتير بيع */
   tradeSide?: TradeSide | null;
+  /** مفوَّض بإدارة الفريق (ضمن صلاحياته وفرعه). يمنحه المالك وحده */
+  manageTeam?: boolean;
   cashRegisterId?: string | null;
   active: boolean;
   /** هل لديه أي صلاحية تعديل (تستخدمه قواعد Firebase) */
@@ -234,6 +236,7 @@ export const parseMember = (uid: string, j: any): TeamMember => {
     perms,
     branchId: j?.branchId || null,
     tradeSide: j?.tradeSide === 'sale' || j?.tradeSide === 'purchase' ? j.tradeSide : null,
+    manageTeam: j?.manageTeam === true,
     cashRegisterId: j?.cashRegisterId || null,
     active: j?.active !== false,
     canWrite: canWriteAny(perms),
@@ -275,9 +278,15 @@ export const areaOfRoute = (pathname: string): Area | 'owner' | 'any' => PATH_AR
 export const canOpen = (member: TeamMember | null, pathname: string) => {
   const a = areaOfRoute(pathname);
   if (a === 'any') return true;
-  if (a === 'owner') return !member;
+  if (a === 'owner') return !member || (member.manageTeam === true && /^\/team/.test(pathname));
   return can(member, a, 'view');
 };
+
+/** المستويات التي يستطيع المفوَّض منحها في قسم: حتى مستواه هو (المالك: كل المستويات) */
+export const grantableLevels = (manager: TeamMember | null, area: { id: Area; viewOnly?: boolean; sell?: boolean }): Level[] =>
+  levelsOf(area).filter((l) => !manager || LEVEL_RANK[l] <= LEVEL_RANK[manager.perms[area.id]]);
+
+export const TRADE_SIDE_LABELS: Record<'all' | TradeSide, string> = { all: 'البيع والشراء', sale: 'البيع فقط', purchase: 'الشراء فقط' };
 
 /* ───────── ربط مسارات الكتابة بالأقسام ───────── */
 
