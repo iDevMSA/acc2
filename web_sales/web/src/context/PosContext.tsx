@@ -142,7 +142,9 @@ interface PosContextType {
 
   openSession: (registerId: string, openingCash: number) => Promise<string>;
   /** الإغلاق من الخادم: يحسب المتوقع والعجز ويرحّل القيد (يحتاج اتصالاً) */
-  closeSession: (session: PosSession, countedCash: number, note?: string) => Promise<{ overShort: number; postError?: string }>;
+  closeSession: (session: PosSession, countedCash: number, note?: string, cashCount?: Record<string, number>) => Promise<{ overShort: number; postError?: string }>;
+  /** مراجعة المشرف لجلسة مغلقة (المالك أو مدير الفرع) */
+  reviewSession: (sessionId: string, note?: string) => Promise<void>;
   /** البيع: طلب في طابور الخادم (يعمل بدون اتصال). الرقم النهائي يصل من الخادم */
   checkout: (registerId: string, input: CheckoutInput) => Promise<{ number: string; change: number; queueId: string }>;
   /** سياسة المالك: حد خصم الكاشير، والبيع من الخادم فقط */
@@ -555,7 +557,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const closeSession = useCallback<PosContextType['closeSession']>(
-    async (session, countedCash, note) => {
+    async (session, countedCash, note, cashCount) => {
       const pending = queue.filter((q) => q.sessionId === session.id && (q.status === 'pending' || q.status === 'processing')).length;
       if (pending) throw new Error(`بانتظار إرسال ${pending} عملية بيع إلى الخادم — تأكد من الاتصال ثم أغلق`);
       const r = await call<{ totals: { overShort: number }; posting: { ok: boolean; error?: string } }>('posClose', {
@@ -563,6 +565,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sessionId: session.id,
         countedCash,
         note: note || '',
+        ...(cashCount ? { cashCount } : {}),
       });
       playSound('success');
       return { overShort: r.totals.overShort, postError: r.posting.ok ? undefined : r.posting.error };
@@ -655,6 +658,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [ownerUid],
   );
 
+  const reviewSession = useCallback<PosContextType['reviewSession']>(
+    async (sessionId, note) => {
+      await call('posReview', { ownerUid, sessionId, note: note || '' });
+    },
+    [ownerUid],
+  );
+
   const returnSale = useCallback<PosContextType['returnSale']>(
     async (r) => {
       const res = await call<{ amount: number }>('posReturn', { ownerUid, ...r });
@@ -716,6 +726,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     approvals,
     requestApproval,
     decideApproval,
+    reviewSession,
     returnSale,
     postSession,
     itemCosts,

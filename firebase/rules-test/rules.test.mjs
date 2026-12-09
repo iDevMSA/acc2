@@ -41,6 +41,7 @@ const seed = () => ({
       warehouses: { w1: { name: 'مخزن 1', branchId: 'b1' }, w2: { name: 'مخزن 2', branchId: 'b2' } },
       itemCosts: { p3: { cost: 4 }, p4: { cost: 6 } },
       posCosts: { i1: { total: 30 } },
+      posSessionCosts: { s1: { cost: 20 } },
       branches: { b1: { name: 'الفرع' }, b2: { name: 'الفرع 2' } },
       settings: { currency: 'SAR' },
       products: {
@@ -446,6 +447,12 @@ await t('الكاشير لا يقرأ التكلفة', async () => {
   await no(get(ref(db('CM'), 'sales/O/itemCosts')));
   await no(get(ref(db('CM'), 'sales/O/itemCosts/p3')));
   await no(get(ref(db('C1'), 'sales/O/posCosts/i1')));
+  await no(get(ref(db('C1'), 'sales/O/posSessionCosts/s1')));
+  await no(get(ref(db('CM'), 'sales/O/posSessionCosts')));
+  await no(set(ref(db('C1'), 'sales/O/posSessionCosts/s1/cost'), 0));
+  await ok(get(ref(db('O'), 'sales/O/posSessionCosts')));
+  await no(get(ref(db('MGR'), 'sales/O/posSessionCosts')));
+  await no(get(ref(db('BM'), 'sales/O/posSessionCosts')));
 });
 
 section('م2. مدير الفرع: فرعه فقط');

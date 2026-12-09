@@ -118,9 +118,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     if (!ownerUid || employerUid === undefined) return;
-    return watchValue(`sales/${ownerUid}/settings/currency`, (value) => {
-      if (typeof value === 'string' && value) setCurrency(value);
+    // عملة نقطة البيع: المحفوظة لها، وإلا العملة الرئيسية للمنشأة، وإلا الريال
+    let pos: string | null = null;
+    let main: string | null = null;
+    const apply = () => setCurrency(pos || main || 'SAR');
+    const a = watchValue(`sales/${ownerUid}/settings/currency`, (value) => {
+      pos = typeof value === 'string' && value ? value : null;
+      apply();
     });
+    const b = watchValue(
+      `users/${ownerUid}/erp/settings/mainCurrency`,
+      (value) => {
+        main = typeof value === 'string' && value ? value : null;
+        apply();
+      },
+      () => undefined,
+    );
+    return () => {
+      a();
+      b();
+    };
   }, [ownerUid, employerUid]);
 
   const [mobileSubscription, setMobileSubscription] = useState<SubscriptionInfo | null>(null);

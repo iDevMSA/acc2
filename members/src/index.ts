@@ -7,6 +7,7 @@
 //   posQueueSale                                     طلب بيع من الصندوق ← فاتورة بأسعار القاعدة ومخزون وتكلفة
 //   posQueuePendingCount / posSessionOpened          عدّاد الطلبات المعلّقة لكل جلسة، والجلسة المفتوحة لكل صندوق
 //   posClose / posPost / posReturn / posDecide       إغلاق الجلسة مع الترحيل، ترحيل يدوي، مرتجع، البت في طلب موافقة
+//   posReview                                        مراجعة المشرف لجلسة مغلقة
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getDatabase, ServerValue } from 'firebase-admin/database';
@@ -27,7 +28,7 @@ import {
   usageDelta,
   UserError,
 } from './core';
-import { closeSession, decideApproval, onSessionOpened, pendingDelta, PosDb, postSessionCall, processReturn, processSale } from './pos';
+import { closeSession, decideApproval, onSessionOpened, pendingDelta, PosDb, postSessionCall, processReturn, processSale, reviewSession } from './pos';
 
 initializeApp();
 const REGION = 'us-central1';
@@ -189,3 +190,4 @@ export const posClose = onCall(opts, (req) => wrap(() => closeSession(adminDb(),
 export const posPost = onCall(opts, (req) => wrap(() => postSessionCall(adminDb(), callerOf(req), req.data || {})));
 export const posReturn = onCall(opts, (req) => wrap(() => processReturn(adminDb(), callerOf(req), req.data || {})));
 export const posDecide = onCall(opts, (req) => wrap(() => decideApproval(adminDb(), callerOf(req), req.data || {})));
+export const posReview = onCall(opts, (req) => wrap(() => reviewSession(adminDb(), callerOf(req), req.data || {})));

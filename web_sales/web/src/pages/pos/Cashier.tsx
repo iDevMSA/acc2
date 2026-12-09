@@ -635,6 +635,17 @@ const CheckoutModal: React.FC<{
 
 /* ───────── فتح / إغلاق الجلسة ───────── */
 
+/** فئات النقد للعدّ عند الإغلاق، من الأكبر للأصغر */
+const DENOMINATIONS: Record<string, number[]> = {
+  SAR: [500, 200, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.25],
+  AED: [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.5, 0.25],
+  EGP: [200, 100, 50, 20, 10, 5, 1, 0.5, 0.25],
+  ILS: [200, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.1],
+  JOD: [50, 20, 10, 5, 1, 0.5, 0.25, 0.1, 0.05],
+  USD: [100, 50, 20, 10, 5, 2, 1, 0.25, 0.1, 0.05, 0.01],
+  default: [500, 200, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.25],
+};
+
 const SessionModal: React.FC<{
   mode: 'open' | 'close' | null;
   onClose: () => void;
@@ -650,9 +661,16 @@ const SessionModal: React.FC<{
   const [note, setNote] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // عدّ الدرج بالفئات (اختياري): المعدود = مجموع الفئة × العدد، ويحفظه الخادم مع الجلسة
+  const [byDenom, setByDenom] = useState(false);
+  const [denoms, setDenoms] = useState<Record<string, string>>({});
+  const faces = DENOMINATIONS[currency] || DENOMINATIONS.default;
+  const denomTotal = faces.reduce((a, f) => a + f * (parseInt(denoms[f] || '0', 10) || 0), 0);
 
   useEffect(() => {
     setCash('');
+    setByDenom(false);
+    setDenoms({});
     setNote('');
     setErr(null);
     setResult(null);
@@ -660,7 +678,8 @@ const SessionModal: React.FC<{
 
   const r = ((session as any)?.running || {}) as Record<string, number>;
   const expected = (session?.openingCash || 0) + (r.cash || 0) - (r.refundCash || 0);
-  const diff = (Number(cash) || 0) - expected;
+  const counted = byDenom ? Math.round(denomTotal * 100) / 100 : Number(cash) || 0;
+  const diff = counted - expected;
 
   const submit = async () => {
     setBusy(true);
@@ -668,7 +687,12 @@ const SessionModal: React.FC<{
       if (mode === 'open') {
         await openSession(registerId, Number(cash) || 0);
         onClose();
-      } else if (session) setResult(await closeSession(session, Number(cash) || 0, note));
+      } else if (session) {
+        const cashCount = byDenom
+          ? Object.fromEntries(faces.map((f) => [String(f), parseInt(denoms[f] || '0', 10) || 0]).filter(([, c]) => (c as number) > 0))
+          : undefined;
+        setResult(await closeSession(session, counted, note, cashCount));
+      }
     } catch (e: any) {
       setErr(e?.message || 'تعذّر التنفيذ');
     } finally {
@@ -725,10 +749,41 @@ const SessionModal: React.FC<{
           ))}
         </div>
       )}
-      <Field label={mode === 'open' ? `النقدية الافتتاحية في الصندوق (${currency})` : `النقدية المعدودة فعلياً (${currency})`}>
-        <Input autoFocus inputMode="decimal" value={cash} onChange={(e) => setCash(num(e.target.value))} className="num h-12 text-lg" />
-      </Field>
-      {mode === 'close' && cash !== '' && (
+      {mode === 'close' && (
+        <label className="mb-2 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={byDenom} onChange={(e) => setByDenom(e.target.checked)} />
+          عدّ بالفئات (الأوراق والعملات)
+        </label>
+      )}
+      {mode === 'close' && byDenom ? (
+        <div className="space-y-1.5">
+          {faces.map((f) => (
+            <div key={f} className="flex items-center gap-2 text-sm">
+              <span className="num w-16 text-ink-muted">{formatNumber(f, f < 1 ? 2 : 0)} ×</span>
+              <Input
+                inputMode="numeric"
+                value={denoms[f] || ''}
+                onChange={(e) => setDenoms((d) => ({ ...d, [f]: e.target.value.replace(/[^0-9]/g, '').slice(0, 6) }))}
+                className="num h-9 flex-1"
+                aria-label={`عدد فئة ${f}`}
+              />
+              <span className="num w-24 text-end">{formatNumber(f * (parseInt(denoms[f] || '0', 10) || 0))}</span>
+            </div>
+          ))}
+          <p className="flex justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm font-semibold">
+            <span>المعدود</span>
+            <span className="num">
+              {formatNumber(counted)} {currency}
+            </span>
+          </p>
+        </div>
+      ) : (
+        <Field label={mode === 'open' ? `النقدية الافتتاحية في الصندوق (${currency})` : `النقدية المعدودة فعلياً (${currency})`}>
+          <Input autoFocus inputMode="decimal" value={cash} onChange={(e) => setCash(num(e.target.value))} className="num h-12 text-lg" />
+        </Field>
+      )}
+      {/* الجرد الأعمى: الكاشير لا يرى العجز أو الزيادة إلا بعد الإغلاق */}
+      {mode === 'close' && !blind && (byDenom ? denomTotal > 0 : cash !== '') && (
         <p className={cx('mt-2 rounded-lg px-3 py-2 text-sm font-semibold', Math.abs(diff) < 0.005 ? 'bg-success-50 text-success-700' : diff > 0 ? 'bg-info-50 text-info-700' : 'bg-danger-50 text-danger-700')}>
           {Math.abs(diff) < 0.005 ? 'الصندوق مطابق' : diff > 0 ? `زيادة ${formatNumber(diff)}` : `عجز ${formatNumber(-diff)}`}
         </p>

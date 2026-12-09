@@ -320,6 +320,7 @@
           ".read": "(((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (query.orderByChild === 'byUid') && (query.equalTo === auth.uid)) || ((((auth != null) && (auth.uid !== $ownerUid) && (root.child('memberships').child(auth.uid).child('ownerUid').val() === $ownerUid) && (root.child('memberships').child(auth.uid).child('active').val() === true)) && ((root.child('memberships').child(auth.uid).child('perms').child('pos').val() === 'view') || (root.child('memberships').child(auth.uid).child('perms').child('pos').val() === 'edit'))) && (query.orderByChild === 'branchId') && (query.equalTo === root.child('memberships').child(auth.uid).child('branchId').val()))"
         },
         "posCosts": {},
+        "posSessionCosts": {},
         "returnedQty": {},
         "posQueuePending": {},
         "registerOpenSession": {},
