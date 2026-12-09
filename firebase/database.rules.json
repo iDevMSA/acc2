@@ -4,8 +4,23 @@
       ".read": "auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1'",
       ".write": "auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1'",
       "$ownerUid": {
-        ".read": "auth != null && (auth.uid === $ownerUid || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1' || (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid && root.child('teams').child($ownerUid).child(auth.uid).child('active').val() === true && root.child('teams').child($ownerUid).child(auth.uid).child('role').val() !== 'cashier'))",
-        ".write": "auth != null && (auth.uid === $ownerUid || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1' || (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid && root.child('teams').child($ownerUid).child(auth.uid).child('active').val() === true && root.child('teams').child($ownerUid).child(auth.uid).child('role').val() !== 'cashier' && root.child('teams').child($ownerUid).child(auth.uid).child('canWrite').val() === true))",
+        ".read": "auth != null && (auth.uid === $ownerUid || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1')",
+        ".write": "auth != null && (auth.uid === $ownerUid || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1')",
+        "companyInfo": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "subscription": {
+          ".validate": "(auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1') || ((newData.child('plan').val() === 'free') && (newData.child('lifetimeGranted').val() !== true) && (!newData.child('expiresAt').exists()) && (!newData.child('kind').exists() || newData.child('kind').val() === 'mobile' || newData.child('kind').val() === 'web')) || ((newData.child('plan').val() === data.child('plan').val()) && (newData.child('expiresAt').val() === data.child('expiresAt').val()) && (newData.child('lifetimeGranted').val() === data.child('lifetimeGranted').val()) && (newData.child('kind').val() === data.child('kind').val()))",
+          "$other": {
+            ".validate": "(auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1') || ($other === 'plan') || ($other === 'expiresAt') || ($other === 'lifetimeGranted') || ($other === 'kind') || (newData.val() === data.val())"
+          }
+        },
+        "webSubscription": {
+          ".validate": "(auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1') || ((newData.child('plan').val() === 'free') && (newData.child('lifetimeGranted').val() !== true) && (!newData.child('expiresAt').exists()) && (!newData.child('kind').exists() || newData.child('kind').val() === 'mobile' || newData.child('kind').val() === 'web')) || ((newData.child('plan').val() === data.child('plan').val()) && (newData.child('expiresAt').val() === data.child('expiresAt').val()) && (newData.child('lifetimeGranted').val() === data.child('lifetimeGranted').val()) && (newData.child('kind').val() === data.child('kind').val()))",
+          "$other": {
+            ".validate": "(auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1') || ($other === 'plan') || ($other === 'expiresAt') || ($other === 'lifetimeGranted') || ($other === 'kind') || (newData.val() === data.val())"
+          }
+        },
         "clientOps": {
           "$accountId": {
             ".read": "auth != null && (auth.uid === $ownerUid || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1' || (root.child('clientAccountMap').child(auth.uid).child('ownerUid').val() === $ownerUid && root.child('clientAccountMap').child(auth.uid).child('accountId').val() === $accountId))"
@@ -16,39 +31,109 @@
     "clientAccountMap": {
       "$clientUid": {
         ".read": "auth != null && (auth.uid === $clientUid || root.child('clientAccountMap').child($clientUid).child('ownerUid').val() === auth.uid)",
-        ".write": "auth != null && (root.child('clientAccountMap').child($clientUid).child('ownerUid').val() === auth.uid || (!data.exists() && newData.child('ownerUid').val() === auth.uid))"
+        ".write": "auth != null && auth.uid !== $clientUid && (root.child('clientAccountMap').child($clientUid).child('ownerUid').val() === auth.uid || (!data.exists() && newData.child('ownerUid').val() === auth.uid))"
       }
     },
     "employeeOwnerMap": {
       "$employeeUid": {
-        ".read": "auth != null && (auth.uid === $employeeUid || root.child('employeeOwnerMap').child($employeeUid).val() === auth.uid)",
-        ".write": "auth != null && (!data.exists() || data.val() === auth.uid)"
+        ".read": "auth != null && (auth.uid === $employeeUid || data.val() === auth.uid)",
+        ".write": "(auth != null) && (auth.uid !== $employeeUid) && (!data.exists() || data.val() === auth.uid) && ((!newData.exists()) || ((newData.val() === auth.uid) && (newData.parent().parent().child('sales').child(auth.uid).child('employees').child($employeeUid).exists()) && (data.exists() || !root.child('users').child($employeeUid).exists()) && (data.exists() || !root.child('sales').child($employeeUid).child('ownerProfile').exists())))",
+        ".validate": "newData.isString()"
       }
     },
     "sales": {
       "$ownerUid": {
-        ".read": "auth != null && (auth.uid === $ownerUid || (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid && root.child('teams').child($ownerUid).child(auth.uid).child('active').val() !== false) || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1')",
-        ".write": "auth != null && (auth.uid === $ownerUid || (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid && root.child('teams').child($ownerUid).child(auth.uid).child('active').val() !== false))"
-      }
-    },
-    "teams": {
-      "$ownerUid": {
-        ".read": "auth != null && auth.uid === $ownerUid",
+        ".read": "auth != null && (auth.uid === $ownerUid || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1')",
         ".write": "auth != null && auth.uid === $ownerUid",
-        "$memberUid": {
-          ".read": "auth != null && auth.uid === $memberUid"
-        }
-      }
-    },
-    "audit": {
-      "$ownerUid": {
-        ".read": "auth != null && (auth.uid === $ownerUid || auth.uid === 'yDNRRh5Ua5TcgPZMA8WJHhHbR3g1' || (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid && root.child('teams').child($ownerUid).child(auth.uid).child('active').val() === true && (root.child('teams').child($ownerUid).child(auth.uid).child('perms/audit').val() === 'view' || root.child('teams').child($ownerUid).child(auth.uid).child('perms/audit').val() === 'edit')))",
-        ".indexOn": [
-          "at"
-        ],
-        "$entryId": {
-          ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid && (auth.uid === $ownerUid || root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid)",
-          ".validate": "newData.hasChildren(['uid', 'at', 'action', 'area']) && newData.child('at').val() <= now"
+        "branches": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "warehouses": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "productCategories": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "settings": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "taxSettings": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "warehouseLinks": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "productMeta": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "barcodeCatalog": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)",
+          "$code": {
+            ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (!data.exists()) && (newData.exists())"
+          }
+        },
+        "products": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)",
+          "$productId": {
+            "quantity": {
+              ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (newData.isNumber()) && ((data.exists() && newData.val() <= data.val()) || (!data.exists() && newData.val() <= 0))"
+            }
+          }
+        },
+        "cashRegisters": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)",
+          "$regId": {
+            "sessionOpen": {
+              ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && ((!root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').exists()) || (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').val() === '') || (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').val() === $regId)) && (newData.isBoolean())"
+            }
+          }
+        },
+        "invoiceSequence": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)",
+          ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && ((!data.exists() && newData.val() === 1) || (data.exists() && newData.val() === data.val() + 1))"
+        },
+        "employees": {
+          "$empUid": {
+            ".read": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (auth.uid === $empUid)"
+          }
+        },
+        "ownerProfile": {
+          ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)"
+        },
+        "invoices": {
+          ".indexOn": [
+            "createdByUid",
+            "cashRegisterId"
+          ],
+          ".read": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (query.orderByChild === 'createdByUid') && (query.equalTo === auth.uid)",
+          "$invoiceId": {
+            ".read": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (data.child('createdByUid').val() === auth.uid)",
+            ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (!data.exists()) && (newData.child('createdByUid').val() === auth.uid) && (newData.child('ownerUid').val() === $ownerUid) && ((!root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').exists()) || (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').val() === '') || (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').val() === newData.child('cashRegisterId').val()))"
+          }
+        },
+        "posSessions": {
+          ".indexOn": [
+            "cashierUid",
+            "registerId"
+          ],
+          ".read": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (query.orderByChild === 'cashierUid') && (query.equalTo === auth.uid)",
+          "$sessionId": {
+            ".read": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (data.child('cashierUid').val() === auth.uid)",
+            ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (newData.child('cashierUid').val() === auth.uid) && (((!data.exists()) && (!newData.child('closedAt').exists()) && ((!root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').exists()) || (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').val() === '') || (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('cashRegisterId').val() === newData.child('registerId').val()))) || ((data.child('cashierUid').val() === auth.uid) && (!data.child('closedAt').exists()) && (newData.child('registerId').val() === data.child('registerId').val()) && (newData.child('openedAt').val() === data.child('openedAt').val()) && (newData.child('openingCash').val() === data.child('openingCash').val())))"
+          }
+        },
+        "scanRelay": {
+          "$regId": {
+            ".read": "(auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)",
+            "$id": {
+              ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (!data.exists()) && (newData.child('byUid').val() === auth.uid)"
+            }
+          }
+        },
+        "activityLog": {
+          "$id": {
+            ".write": "((auth != null) && (auth.uid !== $ownerUid) && (root.child('employeeOwnerMap').child(auth.uid).val() === $ownerUid) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).exists()) && (root.child('sales').child($ownerUid).child('employees').child(auth.uid).child('active').val() !== false)) && (!data.exists()) && (newData.child('byUid').val() === auth.uid)"
+          }
         }
       }
     },

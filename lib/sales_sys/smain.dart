@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 // ignore_for_file: deprecated_member_use, use_build_context_synchronously
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -439,16 +440,24 @@ class SalesDataService {
       return SalesUser.fromJson({...d, 'uid': e.key});
     }).toList();
   }
+  /// سجل الموظف وربطه بالمنشأة في كتابة واحدة. يكتبها المالك وحده (قواعد Firebase).
   static Future<void> addEmployee(SalesUser emp) async {
-    await _root.child('employees/${emp.uid}').set(emp.toJson());
+    await FirebaseDatabase.instance.ref().update({
+      'sales/${_ownerUid!}/employees/${emp.uid}': emp.toJson(),
+      'employeeOwnerMap/${emp.uid}': _ownerUid!,
+    });
     await _log('أضاف موظفاً: ${emp.name}');
   }
   static Future<void> updateEmployee(String uid, Map<String, dynamic> data) async {
     await _root.child('employees/$uid').update(data);
     await _log('عدّل موظفاً');
   }
+  /// حذف السجل والربط معاً يسحب وصول الموظف فوراً.
   static Future<void> removeEmployee(String uid) async {
-    await _root.child('employees/$uid').remove();
+    await FirebaseDatabase.instance.ref().update({
+      'sales/${_ownerUid!}/employees/$uid': null,
+      'employeeOwnerMap/$uid': null,
+    });
     await _log('حذف موظفاً');
   }
 
@@ -2273,20 +2282,16 @@ class _EmployeesTabState extends State<_EmployeesTab> {
               return;
             }
             try {
-              final ownerAuth = FirebaseAuth.instance.currentUser!;
-              final cred = await FirebaseAuth.instance
-                  .createUserWithEmailAndPassword(
-                  email: emailC.text.trim(), password: passC.text);
-              await cred.user?.updateDisplayName(nameC.text.trim());
-              final ownerUid = ownerAuth.uid;
-              final empUid = cred.user!.uid;
+              final ownerUid = FirebaseAuth.instance.currentUser!.uid;
+              // يُنشأ حساب الموظف في نسخة Firebase ثانوية حتى يبقى المالك مسجّلاً،
+              // لأن قواعد قاعدة البيانات تسمح للمالك وحده بكتابة سجل الموظف وربطه.
+              final empUid = await _createEmployeeAuth(
+                  emailC.text.trim(), passC.text, nameC.text.trim());
               await SalesDataService.addEmployee(SalesUser(
                 uid: empUid, name: nameC.text.trim(),
                 email: emailC.text.trim(), role: role,
                 branchId: selBranch, cashRegisterId: selReg,
                 ownerUid: ownerUid, phone: phoneC.text.trim()));
-              await FirebaseDatabase.instance
-                  .ref('employeeOwnerMap/$empUid').set(ownerUid);
               if (ctx.mounted) Navigator.of(ctx).pop();
               if (mounted) await _load();
             } on FirebaseAuthException catch (e) {
@@ -2298,6 +2303,21 @@ class _EmployeesTabState extends State<_EmployeesTab> {
           child: const Text('إنشاء الحساب'))),
       ]),
     ));
+  }
+  /// ينشئ حساب دخول الموظف دون تسجيل خروج المالك.
+  Future<String> _createEmployeeAuth(String email, String password, String name) async {
+    const appName = 'employee-signup';
+    final app = Firebase.apps.where((a) => a.name == appName).isNotEmpty
+        ? Firebase.app(appName)
+        : await Firebase.initializeApp(name: appName, options: Firebase.app().options);
+    final auth = FirebaseAuth.instanceFor(app: app);
+    try {
+      final cred = await auth.createUserWithEmailAndPassword(email: email, password: password);
+      await cred.user?.updateDisplayName(name);
+      return cred.user!.uid;
+    } finally {
+      await auth.signOut();
+    }
   }
   String _authErr(String code) {
     switch (code) {

@@ -1,0 +1,97 @@
+
+## 1. قراءة بيانات منشأة أخرى
+ok   مالك O لا يقرأ users/B
+ok   مالك O لا يقرأ sales/B
+ok   مالك O لا يكتب في users/B
+ok   كاشير O لا يقرأ منتجات B
+ok   مستخدم غير مسجّل لا يقرأ شيئاً
+
+## 2. موظف يرفع دوره أو ينضم لمنشأة بنفسه
+FAIL غريب يربط نفسه بمنشأة O (ثغرة S1) — Expected request to fail, but it succeeded.
+ok   غريب يربط نفسه ويكتب سجل موظف في نفس الطلب
+FAIL مهاجم يربط حساب ضحية بمنشأته (ثغرة S2) — Expected request to fail, but it succeeded.
+FAIL مهاجم يربط حساباً بلا سجل موظف عنده — Expected request to fail, but it succeeded.
+ok   مهاجم يسرق ربط موظف منشأة أخرى
+FAIL كاشير يغيّر دوره إلى owner — Expected request to fail, but it succeeded.
+FAIL كاشير يلغي تخصيص صندوقه — Expected request to fail, but it succeeded.
+FAIL كاشير يضيف موظفاً جديداً — Expected request to fail, but it succeeded.
+ok   كاشير يحذف ربطه أو يعيد توجيهه
+FAIL كاشير لا يقرأ قائمة الموظفين — Expected request to fail, but it succeeded.
+FAIL كاشير لا يكتب ownerProfile — Expected request to fail, but it succeeded.
+
+## 3. كاشير يقرأ أو يكتب على صندوق آخر
+FAIL C1 لا يقرأ فاتورة C2 — Expected request to fail, but it succeeded.
+FAIL C1 لا يقرأ كل الفواتير — Expected request to fail, but it succeeded.
+FAIL C1 لا يستعلم عن فواتير C2 — Expected PERMISSION_DENIED but got unexpected error: Error: Index not defined, add ".indexOn": "createdByUid", for path "/sales/O/invoices", to the rules
+FAIL C1 لا يقرأ جلسة C2 (المبلغ المعدود) — Expected request to fail, but it succeeded.
+FAIL C1 لا يقرأ كل الجلسات — Expected request to fail, but it succeeded.
+FAIL C1 لا يفتح جلسة على صندوق R2 — Expected request to fail, but it succeeded.
+FAIL C1 لا يبيع على صندوق R2 — Expected request to fail, but it succeeded.
+FAIL C1 لا يغلق صندوق R2 — Expected request to fail, but it succeeded.
+FAIL C1 لا يعدّل جلسة C2 المفتوحة — Expected request to fail, but it succeeded.
+
+## 4. كاشير يعدّل فاتورة أو جلسة مغلقة
+FAIL C1 لا يعدّل مبلغ فاتورته — Expected request to fail, but it succeeded.
+FAIL C1 لا يحذف فاتورته — Expected request to fail, but it succeeded.
+FAIL C1 لا يستبدل فاتورته — Expected request to fail, but it succeeded.
+FAIL C1 لا يعدّل المبلغ المعدود لجلسة مغلقة — Expected request to fail, but it succeeded.
+FAIL C1 لا يعيد فتح جلسة مغلقة — Expected request to fail, but it succeeded.
+FAIL C1 لا يغيّر رصيد افتتاح جلسته المفتوحة — Expected request to fail, but it succeeded.
+FAIL C1 لا يحذف جلسته — Expected request to fail, but it succeeded.
+FAIL C1 لا يزيد كمية منتج (إخفاء سرقة) — Expected request to fail, but it succeeded.
+FAIL C1 لا يعدّل سعر منتج — Expected request to fail, but it succeeded.
+FAIL C1 لا يقفز بتسلسل الفواتير — Expected request to fail, but it succeeded.
+
+## 5. الموظف يرى الحسابات والأرباح
+ok   كاشير لا يقرأ شجرة المحاسبة users/O
+ok   كاشير لا يقرأ الحسابات
+ok   كاشير لا يقرأ القيود (الأرباح)
+ok   كاشير لا يقرأ الاشتراك
+
+## 6. موظف محذوف أو موقوف يستعمل وصوله القديم
+FAIL موظف حُذف سجله (بقي ربطه) لا يقرأ المنتجات — Expected request to fail, but it succeeded.
+FAIL موظف حُذف سجله لا يبيع — Expected request to fail, but it succeeded.
+FAIL موظف موقوف (active=false) لا يقرأ — Expected request to fail, but it succeeded.
+FAIL حذف سجل الموظف يسحب الوصول فوراً — Expected request to fail, but it succeeded.
+
+## 7. مستخدم يغيّر اشتراكه
+FAIL ترقية subscription إلى lifetime — Expected request to fail, but it succeeded.
+FAIL ترقية خطة الحقل وحده — Expected request to fail, but it succeeded.
+FAIL منح webSubscription شهري (ثغرة S3) — Expected request to fail, but it succeeded.
+FAIL خطة مجانية مع lifetimeGranted — Expected request to fail, but it succeeded.
+FAIL إطالة تاريخ انتهاء اشتراك مدفوع — Expected request to fail, but it succeeded.
+FAIL تحويل اشتراك موبايل إلى bundle — Expected request to fail, but it succeeded.
+FAIL كتابة users/O كاملة باشتراك مدفوع — Expected request to fail, but it succeeded.
+FAIL حقل إضافي في الاشتراك (unlimited) — Expected request to fail, but it succeeded.
+
+## 8. تجاوز حدود الخطة المجانية
+FAIL لا يمكن رفع الخطة لتجاوز الحد (الحد نفسه في المرحلة 1) — Expected request to fail, but it succeeded.
+
+## 9. تزوير اسم المنفّذ
+FAIL C1 ينشئ فاتورة باسم C2 — Expected request to fail, but it succeeded.
+FAIL C1 ينشئ فاتورة بلا createdByUid — Expected request to fail, but it succeeded.
+FAIL C1 يفتح جلسة باسم C2 — Expected request to fail, but it succeeded.
+FAIL C1 ينقل جلسته لاسم C2 — Expected request to fail, but it succeeded.
+FAIL C1 يكتب سجل نشاط باسم C2 — Expected request to fail, but it succeeded.
+FAIL C1 يعدّل سجل نشاط موجود — Expected request to fail, but it succeeded.
+FAIL C1 يمرر مسحاً باسم غيره — Expected request to fail, but it succeeded.
+
+## العمل اليومي المسموح
+ok   المالك يقرأ ويكتب منشأته
+ok   المالك ينشئ موظفاً (السجل والربط في طلب واحد — الويب)
+ok   المالك ينشئ موظفاً (السجل ثم الربط — الهاتف)
+ok   المالك يحذف موظفاً وربطه معاً
+ok   مالك آخر لا يحذف ربط موظف O
+ok   الموظف يقرأ ربطه وسجله
+FAIL الموظف يقرأ ما تحتاجه شاشة البيع — Permission denied
+FAIL الكاشير يقرأ فواتيره وجلساته (استعلام) — Index not defined, add ".indexOn": "createdByUid", for path "/sales/O/invoices", to the rules
+FAIL الكاشير يفتح جلسة ويبيع ويغلقها (مسار الويب) — Expected request to fail, but it succeeded.
+ok   الكاشير يبيع (مسار الهاتف: تسلسل ثم فاتورة ثم كمية)
+ok   مدير بلا صندوق مخصص يبيع على أي صندوق
+FAIL الكاشير يضيف باركوداً جديداً للدليل ولا يعدّل الموجود — Expected request to fail, but it succeeded.
+ok   تسجيل مستخدم جديد باشتراك مجاني (الويب والهاتف)
+ok   مشترك مدفوع يعيد كتابة نفس اشتراكه (استعادة نسخة)
+ok   مشترك يعود للمجانية
+ok   الأدمن يفعّل اشتراكاً
+ok   عميل بوابة العملاء يقرأ حركات حسابه فقط
+ok   أي أحد يقرأ appUpdate ولا يكتبه إلا الأدمن
